@@ -1,0 +1,84 @@
+name: Promote container image
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version tag without v, for example 2.0.0"
+        required: true
+        type: string
+
+jobs:
+  promote:
+    runs-on: ubuntu-latest
+
+    permissions:
+      contents: read
+      packages: write
+
+    steps:
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Validate version
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "Invalid version: $VERSION"
+            exit 1
+          fi
+
+      - name: Log in to Docker Hub
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Verify source images exist
+        run: |
+          docker buildx imagetools inspect makroumi/slowql:latest
+          docker buildx imagetools inspect ghcr.io/slowql/slowql:latest
+
+      - name: Prevent overwriting an existing release tag
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          for image in \
+            "makroumi/slowql:${VERSION}" \
+            "ghcr.io/slowql/slowql:${VERSION}"
+          do
+            if docker buildx imagetools inspect "$image" >/dev/null 2>&1; then
+              echo "::error::$image already exists; refusing to overwrite it"
+              exit 1
+            fi
+          done
+
+      - name: Promote Docker Hub image
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          docker buildx imagetools create \
+            --tag "makroumi/slowql:${VERSION}" \
+            makroumi/slowql:latest
+
+      - name: Promote GHCR image
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          docker buildx imagetools create \
+            --tag "ghcr.io/slowql/slowql:${VERSION}" \
+            ghcr.io/slowql/slowql:latest
+
+      - name: Verify published tags
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          docker buildx imagetools inspect "makroumi/slowql:${VERSION}"
+          docker buildx imagetools inspect "ghcr.io/slowql/slowql:${VERSION}"
