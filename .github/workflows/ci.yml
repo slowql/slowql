@@ -19,26 +19,42 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.100.1
       - uses: Swatinem/rust-cache@v2
-      - run: cargo check --all-targets
+      - name: Record Rust toolchain identity
+        run: |
+          rustc -vV
+          cargo -V
+          echo "Compilation target: $(rustc -vV | sed -n 's/^host: //p')"
+          if command -v sha256sum >/dev/null; then
+            sha256sum Cargo.lock
+          elif command -v shasum >/dev/null; then
+            shasum -a 256 Cargo.lock
+          else
+            echo "SHA-256 utility unavailable"
+          fi
+      - run: cargo check --all-targets --locked
 
   clippy:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@master
         with:
+          toolchain: 1.100.1
           components: clippy
       - uses: Swatinem/rust-cache@v2
-      - run: cargo clippy --all-targets -- -D warnings
+      - run: cargo clippy --all-targets --locked -- -D warnings
 
   fmt:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@master
         with:
+          toolchain: 1.100.1
           components: rustfmt
       - run: cargo fmt --all -- --check
 
@@ -51,9 +67,11 @@ jobs:
     needs: [check]
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.100.1
       - uses: Swatinem/rust-cache@v2
-      - run: cargo test --all
+      - run: cargo test --all --locked
 
   # ========================================
   # Phase 3: Build & Release
@@ -87,10 +105,23 @@ jobs:
             asset: slowql-windows-amd64.exe
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@master
         with:
+          toolchain: 1.100.1
           targets: ${{ matrix.target }}
       - uses: Swatinem/rust-cache@v2
+      - name: Record Rust toolchain identity
+        run: |
+          rustc -vV
+          cargo -V
+          echo "Compilation target: ${{ matrix.target }}"
+          if command -v sha256sum >/dev/null; then
+            sha256sum Cargo.lock
+          elif command -v shasum >/dev/null; then
+            shasum -a 256 Cargo.lock
+          else
+            echo "SHA-256 utility unavailable"
+          fi
 
       - name: Install cross-compilation tools
         if: matrix.target == 'x86_64-unknown-linux-musl'
@@ -98,15 +129,19 @@ jobs:
 
       - name: Install cross for ARM
         if: matrix.target == 'aarch64-unknown-linux-musl'
-        run: cargo install cross --locked
+        run: |
+          cargo install cross --version '=0.2.5' --locked
+          cross_version="$(cross --version)"
+          echo "$cross_version"
+          [[ "$cross_version" =~ ^cross[[:space:]]+0\.2\.5[[:space:]]*$ ]]
 
       - name: Build (native)
         if: matrix.target != 'aarch64-unknown-linux-musl'
-        run: cargo build --release --target ${{ matrix.target }}
+        run: cargo build --release --locked --target ${{ matrix.target }}
 
       - name: Build (cross)
         if: matrix.target == 'aarch64-unknown-linux-musl'
-        run: cross build --release --target ${{ matrix.target }}
+        run: cross build --release --locked --target ${{ matrix.target }}
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
