@@ -275,8 +275,8 @@ impl QueryFacts {
     fn count_subqueries_in_expr(&mut self, expr: &Expr) {
         match expr {
             Expr::Subquery(_) => self.subquery_count += 1,
-            Expr::InSubquery { subquery: _, .. } => self.subquery_count += 1,
-            Expr::Exists { subquery: _, .. } => self.subquery_count += 1,
+            Expr::InSubquery { .. } => self.subquery_count += 1,
+            Expr::Exists { .. } => self.subquery_count += 1,
             Expr::BinaryOp { left, right, .. } => {
                 self.count_subqueries_in_expr(left);
                 self.count_subqueries_in_expr(right);
@@ -286,7 +286,7 @@ impl QueryFacts {
     }
 
     fn count_subqueries_in_factor(&mut self, factor: &TableFactor) {
-        if let TableFactor::Derived { subquery: _, .. } = factor {
+        if let TableFactor::Derived { .. } = factor {
             self.subquery_count += 1;
         }
     }
