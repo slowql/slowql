@@ -110,28 +110,6 @@ jobs:
           toolchain: 1.100.1
           targets: ${{ matrix.target }}
       - uses: Swatinem/rust-cache@v2
-      - name: Record Rust toolchain identity
-        if: runner.os != 'Windows'
-        run: |
-          rustc -vV
-          cargo -V
-          echo "Compilation target: ${{ matrix.target }}"
-          if command -v sha256sum >/dev/null; then
-            sha256sum Cargo.lock
-          elif command -v shasum >/dev/null; then
-            shasum -a 256 Cargo.lock
-          else
-            echo "SHA-256 utility unavailable"
-          fi
-      - name: Record Rust toolchain identity (Windows)
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          rustc -vV
-          cargo -V
-          Write-Output "${{ matrix.target }}"
-          Get-FileHash Cargo.lock -Algorithm SHA256
-
       - name: Install cross-compilation tools
         if: matrix.target == 'x86_64-unknown-linux-musl'
         run: sudo apt-get update && sudo apt-get install -y musl-tools
@@ -150,11 +128,120 @@ jobs:
         if: matrix.target == 'aarch64-unknown-linux-musl'
         run: cross build --release --locked --target ${{ matrix.target }}
 
+      - name: Capture toolchain, checksum, and metadata
+        if: runner.os != 'Windows'
+        env:
+          ARTIFACT_NAME: ${{ matrix.asset }}
+          TARGET_TRIPLE: ${{ matrix.target }}
+          BINARY_NAME: ${{ matrix.binary }}
+          COMMIT_SHA: ${{ github.sha }}
+          GIT_REF: ${{ github.ref }}
+          GIT_REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          export RUSTC_VERBOSE="$(rustc -vV)"
+          export CARGO_VERSION="$(cargo -V)"
+          if command -v sha256sum >/dev/null; then
+            cargo_lock_sha256="$(sha256sum Cargo.lock | awk '{print $1}')"
+          elif command -v shasum >/dev/null; then
+            cargo_lock_sha256="$(shasum -a 256 Cargo.lock | awk '{print $1}')"
+          else
+            echo "::error::SHA-256 utility unavailable"
+            exit 1
+          fi
+          binary="target/${TARGET_TRIPLE}/release/${BINARY_NAME}"
+          test -f "$binary" || { echo "::error::Expected binary not found: $binary"; exit 1; }
+          test -s "$binary" || { echo "::error::Expected binary is empty: $binary"; exit 1; }
+          if command -v sha256sum >/dev/null; then
+            binary_sha256="$(sha256sum "$binary" | awk '{print $1}')"
+          elif command -v shasum >/dev/null; then
+            binary_sha256="$(shasum -a 256 "$binary" | awk '{print $1}')"
+          else
+            echo "::error::SHA-256 utility unavailable"
+            exit 1
+          fi
+          printf '%s  %s\n' "$binary_sha256" "${BINARY_NAME}" > "target/${TARGET_TRIPLE}/release/${ARTIFACT_NAME}.sha256"
+          export BINARY_SHA256="$binary_sha256"
+          export CARGO_LOCK_SHA256="$cargo_lock_sha256"
+          python3 <<'PY'
+          import json
+          import os
+          from pathlib import Path
+
+          target = os.environ["TARGET_TRIPLE"]
+          artifact = os.environ["ARTIFACT_NAME"]
+          release_dir = Path("target") / target / "release"
+          metadata = {
+              "rustc_verbose": os.environ["RUSTC_VERBOSE"],
+              "cargo_version": os.environ["CARGO_VERSION"],
+              "target_triple": target,
+              "artifact_name": artifact,
+              "commit_sha": os.environ["COMMIT_SHA"],
+              "git_ref": os.environ["GIT_REF"],
+              "git_ref_name": os.environ["GIT_REF_NAME"],
+              "binary_sha256": os.environ["BINARY_SHA256"],
+              "cargo_lock_sha256": os.environ["CARGO_LOCK_SHA256"],
+          }
+          with (release_dir / "build-metadata.json").open("w", encoding="utf-8", newline="\n") as output:
+              json.dump(metadata, output, indent=2)
+              output.write("\n")
+          PY
+      - name: Capture toolchain, checksum, and metadata (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          ARTIFACT_NAME: ${{ matrix.asset }}
+          TARGET_TRIPLE: ${{ matrix.target }}
+          BINARY_NAME: ${{ matrix.binary }}
+          COMMIT_SHA: ${{ github.sha }}
+          GIT_REF: ${{ github.ref }}
+          GIT_REF_NAME: ${{ github.ref_name }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $rustcVerbose = (& rustc -vV | Out-String)
+          $cargoVersion = (& cargo -V | Out-String)
+          $cargoLockSha256 = (Get-FileHash -LiteralPath "Cargo.lock" -Algorithm SHA256).Hash.ToLowerInvariant()
+          $binary = Join-Path "target" (Join-Path $env:TARGET_TRIPLE "release\$env:BINARY_NAME")
+          if (-not (Test-Path -LiteralPath $binary -PathType Leaf)) {
+            throw "Expected binary not found: $binary"
+          }
+          if ((Get-Item -LiteralPath $binary).Length -eq 0) {
+            throw "Expected binary is empty: $binary"
+          }
+          $binarySha256 = (Get-FileHash -LiteralPath $binary -Algorithm SHA256).Hash.ToLowerInvariant()
+          $releaseDir = Split-Path -Parent $binary
+          $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+          [System.IO.File]::WriteAllText(
+            (Join-Path $releaseDir "$env:ARTIFACT_NAME.sha256"),
+            "$binarySha256  $env:BINARY_NAME`n",
+            $utf8NoBom
+          )
+          $metadata = [ordered]@{
+            rustc_verbose = $rustcVerbose.TrimEnd("`r", "`n")
+            cargo_version = $cargoVersion.TrimEnd("`r", "`n")
+            target_triple = $env:TARGET_TRIPLE
+            artifact_name = $env:ARTIFACT_NAME
+            commit_sha = $env:COMMIT_SHA
+            git_ref = $env:GIT_REF
+            git_ref_name = $env:GIT_REF_NAME
+            binary_sha256 = $binarySha256
+            cargo_lock_sha256 = $cargoLockSha256
+          }
+          $json = ($metadata | ConvertTo-Json -Depth 4).Replace("`r`n", "`n").Replace("`r", "`n")
+          [System.IO.File]::WriteAllText(
+            (Join-Path $releaseDir "build-metadata.json"),
+            ($json + "`n"),
+            $utf8NoBom
+          )
+
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.asset }}
-          path: target/${{ matrix.target }}/release/${{ matrix.binary }}
+          path: |
+            target/${{ matrix.target }}/release/${{ matrix.binary }}
+            target/${{ matrix.target }}/release/${{ matrix.asset }}.sha256
+            target/${{ matrix.target }}/release/build-metadata.json
 
   # ========================================
   # Phase 4: Docker
