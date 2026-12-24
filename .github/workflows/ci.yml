@@ -140,9 +140,9 @@ jobs:
         if: matrix.target == 'aarch64-unknown-linux-musl'
         run: |
           cargo install cross --version '=0.2.5' --locked
-          cross_version="$(cross --version)"
+          cross_version="$(cross --version | tr -d '\r\n')"
           echo "$cross_version"
-          [[ "$cross_version" =~ ^cross[[:space:]]+0\.2\.5[[:space:]]*$ ]]
+          test "$cross_version" = "cross 0.2.5"
 
       - name: Build (native)
         if: matrix.target != 'aarch64-unknown-linux-musl'
