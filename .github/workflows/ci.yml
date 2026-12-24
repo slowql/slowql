@@ -111,6 +111,7 @@ jobs:
           targets: ${{ matrix.target }}
       - uses: Swatinem/rust-cache@v2
       - name: Record Rust toolchain identity
+        if: runner.os != 'Windows'
         run: |
           rustc -vV
           cargo -V
@@ -122,6 +123,14 @@ jobs:
           else
             echo "SHA-256 utility unavailable"
           fi
+      - name: Record Rust toolchain identity (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          rustc -vV
+          cargo -V
+          Write-Output "${{ matrix.target }}"
+          Get-FileHash Cargo.lock -Algorithm SHA256
 
       - name: Install cross-compilation tools
         if: matrix.target == 'x86_64-unknown-linux-musl'
