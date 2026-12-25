@@ -280,6 +280,9 @@ jobs:
     if: startsWith(github.ref, 'refs/tags/v')
     permissions:
       contents: write
+      id-token: write
+      attestations: write
+      artifact-metadata: write
     steps:
       - uses: actions/checkout@v4
 
@@ -451,6 +454,17 @@ jobs:
           PY
           cd release-assets
           sha256sum -c SHA256SUMS
+
+      - name: Attest release assets
+        uses: actions/attest@v4
+        with:
+          subject-path: |
+            release-assets/slowql-linux-amd64
+            release-assets/slowql-linux-arm64
+            release-assets/slowql-macos-amd64
+            release-assets/slowql-macos-arm64
+            release-assets/slowql-windows-amd64.exe
+            release-assets/release-manifest.json
 
       - name: Create release
         uses: softprops/action-gh-release@v2
