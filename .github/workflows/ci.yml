@@ -260,15 +260,165 @@ jobs:
             echo "value=linux/amd64" >> "$GITHUB_OUTPUT"
           fi
 
-      - uses: docker/build-push-action@v5
+      - name: Build and push Docker images
+        id: build
+        uses: docker/build-push-action@v5
         with:
           context: .
           platforms: ${{ steps.platforms.outputs.value }}
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
+          provenance: mode=max
+          sbom: true
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+      - name: Verify registry digests and generate record
+        env:
+          BUILD_DIGEST: ${{ steps.build.outputs.digest }}
+          METADATA_TAGS: ${{ steps.meta.outputs.tags }}
+          COMMIT_SHA: ${{ github.sha }}
+          GIT_REF: ${{ github.ref }}
+          GIT_REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          python3 <<'PY'
+          import json
+          import os
+          import re
+          import subprocess
+          from pathlib import Path
+
+          digest_pattern = re.compile(r"sha256:[0-9a-f]{64}\Z")
+          docker_hub_image = "makroumi/slowql"
+          ghcr_image = "ghcr.io/slowql/slowql"
+          build_digest = os.environ["BUILD_DIGEST"]
+
+          if not digest_pattern.fullmatch(build_digest):
+              raise SystemExit(f"Invalid build output digest: {build_digest}")
+
+          registry_tags = {}
+          for reference in (line.strip() for line in os.environ["METADATA_TAGS"].splitlines()):
+              if not reference:
+                  continue
+              if reference.startswith(docker_hub_image + ":"):
+                  registry = "docker_hub"
+                  tag = reference[len(docker_hub_image) + 1:]
+              elif reference.startswith(ghcr_image + ":"):
+                  registry = "ghcr"
+                  tag = reference[len(ghcr_image) + 1:]
+              else:
+                  raise SystemExit(f"Unexpected metadata-action reference: {reference}")
+              if not tag:
+                  raise SystemExit(f"Empty tag in metadata-action reference: {reference}")
+              registry_tags.setdefault(tag, {})[registry] = reference
+
+          if not registry_tags:
+              raise SystemExit("metadata-action produced no Docker tags")
+
+          def inspect_digest(reference):
+              command = [
+                  "docker",
+                  "buildx",
+                  "imagetools",
+                  "inspect",
+                  reference,
+                  "--format",
+                  "{{json .Manifest}}",
+              ]
+              result = subprocess.run(command, check=False, capture_output=True, text=True)
+              if result.returncode != 0:
+                  raise SystemExit(
+                      f"Unable to inspect {reference}: "
+                      f"{result.stderr.strip() or result.stdout.strip()}"
+                  )
+              try:
+                  descriptor = json.loads(result.stdout)
+                  if isinstance(descriptor, str):
+                      descriptor = json.loads(descriptor)
+              except json.JSONDecodeError as error:
+                  raise SystemExit(f"Invalid structured inspection output for {reference}: {error}") from error
+              if not isinstance(descriptor, dict):
+                  raise SystemExit(f"Unexpected structured inspection output for {reference}")
+              digest = descriptor.get("digest")
+              if not isinstance(digest, str) or not digest_pattern.fullmatch(digest):
+                  raise SystemExit(f"Invalid digest for {reference}: {digest}")
+              return digest
+
+          tag_records = []
+          for tag in sorted(registry_tags):
+              registries = registry_tags[tag]
+              if set(registries) != {"docker_hub", "ghcr"}:
+                  raise SystemExit(f"Metadata tags are not paired for {tag}: {sorted(registries)}")
+
+              docker_hub_reference = registries["docker_hub"]
+              ghcr_reference = registries["ghcr"]
+              docker_hub_digest = inspect_digest(docker_hub_reference)
+              ghcr_digest = inspect_digest(ghcr_reference)
+
+              if docker_hub_digest != build_digest:
+                  raise SystemExit(
+                      f"Docker Hub digest mismatch for {tag}: "
+                      f"build={build_digest}, registry={docker_hub_digest}"
+                  )
+              if ghcr_digest != build_digest:
+                  raise SystemExit(
+                      f"GHCR digest mismatch for {tag}: "
+                      f"build={build_digest}, registry={ghcr_digest}"
+                  )
+              if docker_hub_digest != ghcr_digest:
+                  raise SystemExit(
+                      f"Registry digest mismatch for {tag}: "
+                      f"Docker Hub={docker_hub_digest}, GHCR={ghcr_digest}"
+                  )
+
+              tag_records.append({
+                  "tag": tag,
+                  "docker_hub": docker_hub_reference,
+                  "docker_hub_digest": docker_hub_digest,
+                  "ghcr": ghcr_reference,
+                  "ghcr_digest": ghcr_digest,
+              })
+
+          record = {
+              "schema": "slowql.docker-image-digests/v1",
+              "schema_version": 1,
+              "commit_sha": os.environ["COMMIT_SHA"],
+              "git_ref": os.environ["GIT_REF"],
+              "git_ref_name": os.environ["GIT_REF_NAME"],
+              "build_output_digest": build_digest,
+              "registry_images": {
+                  "docker_hub": docker_hub_image,
+                  "ghcr": ghcr_image,
+              },
+              "published_tags": tag_records,
+              "verification": {
+                  "result": "passed",
+                  "build_output_digest": build_digest,
+              },
+          }
+          if not digest_pattern.fullmatch(record["build_output_digest"]):
+              raise SystemExit("Invalid build_output_digest in digest record")
+          for tag_record in record["published_tags"]:
+              for field in ("docker_hub_digest", "ghcr_digest"):
+                  if not digest_pattern.fullmatch(tag_record[field]):
+                      raise SystemExit(f"Invalid {field} in digest record")
+                  if tag_record[field] != build_digest:
+                      raise SystemExit(f"Digest record mismatch for {tag_record['tag']}")
+          Path("docker-image-digests.json").write_text(
+              json.dumps(record, indent=2, ensure_ascii=True) + "\n",
+              encoding="utf-8",
+              newline="\n",
+          )
+          PY
+          python3 -m json.tool docker-image-digests.json >/dev/null
+
+      - name: Upload Docker digest record
+        uses: actions/upload-artifact@v4
+        with:
+          name: docker-image-digests
+          path: docker-image-digests.json
 
   # ========================================
   # Phase 5: GitHub Release
