@@ -140,7 +140,7 @@ jobs:
                   args = ["docker", "buildx", "imagetools", "inspect", "--raw", reference]
               return args
 
-          def missing_error(stderr, stdout):
+          def missing_error(reference, stderr, stdout):
               text = f"{stderr}\n{stdout}".lower()
               authorization_markers = (
                   "requested access to the resource is denied",
@@ -159,6 +159,15 @@ jobs:
               )
               if any(marker in text for marker in authorization_markers + network_markers):
                   return False
+              normalized_reference = reference
+              if normalized_reference.startswith("makroumi/"):
+                  normalized_reference = f"docker.io/{normalized_reference}"
+              observed_not_found = (
+                  "error:" in text
+                  and f"{normalized_reference.lower()}: not found" in text
+              )
+              if observed_not_found:
+                  return True
               return (
                   "manifest unknown" in text
                   or "no such manifest" in text
@@ -173,7 +182,7 @@ jobs:
                   text=True,
               )
               if result.returncode != 0:
-                  if missing_error(result.stderr, result.stdout) and allow_missing:
+                  if missing_error(reference, result.stderr, result.stdout) and allow_missing:
                       return None
                   raise RuntimeError(
                       f"Unable to inspect {reference}: "
