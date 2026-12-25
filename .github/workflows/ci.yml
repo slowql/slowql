@@ -17,8 +17,45 @@ jobs:
 
   quality:
     runs-on: ubuntu-latest
+    outputs:
+      docker_changed: ${{ steps.changes.outputs.docker_changed }}
     steps:
       - uses: actions/checkout@v4
+      - name: Determine Docker build inputs
+        id: changes
+        env:
+          EVENT_BEFORE: ${{ github.event.before }}
+          EVENT_NAME: ${{ github.event_name }}
+          GITHUB_REF: ${{ github.ref }}
+        run: |
+          set -euo pipefail
+          if [[ "$EVENT_NAME" != "push" || "$GITHUB_REF" == refs/tags/* ]]; then
+            echo "docker_changed=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [[ -z "$EVENT_BEFORE" || "$EVENT_BEFORE" =~ ^0+$ ]]; then
+            echo "docker_changed=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if ! git cat-file -e "${EVENT_BEFORE}^{commit}" 2>/dev/null; then
+            if ! git fetch origin "$EVENT_BEFORE" --depth=1; then
+              echo "docker_changed=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          fi
+          if ! git cat-file -e "${EVENT_BEFORE}^{commit}" 2>/dev/null; then
+            echo "docker_changed=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if ! changed="$(git diff --name-only "$EVENT_BEFORE" "$GITHUB_SHA")"; then
+            echo "docker_changed=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [[ -z "$changed" ]] || grep -qvFx 'README.md' <<<"$changed"; then
+            echo "docker_changed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "docker_changed=false" >> "$GITHUB_OUTPUT"
+          fi
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: 1.100.1
@@ -219,7 +256,7 @@ jobs:
   docker:
     runs-on: ubuntu-latest
     needs: [quality]
-    if: github.event_name == 'push'
+    if: github.event_name == 'push' && needs.quality.outputs.docker_changed == 'true'
     permissions:
       contents: read
       packages: write
