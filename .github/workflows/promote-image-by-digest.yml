@@ -1,0 +1,443 @@
+name: Promote container image by digest
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version tag without v, for example 2.0.0"
+        required: true
+        type: string
+      source_digest:
+        description: "Immutable source digest, for example sha256:..."
+        required: true
+        type: string
+      dry_run:
+        description: "Inspect and validate without creating destination tags"
+        required: true
+        default: true
+        type: boolean
+
+concurrency:
+  group: promote-docker-${{ inputs.version }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  promote:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Validate inputs
+        env:
+          VERSION: ${{ inputs.version }}
+          SOURCE_DIGEST: ${{ inputs.source_digest }}
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          if [[ ! "$VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo "::error::Invalid version: $VERSION"
+            exit 1
+          fi
+          if [[ ! "$SOURCE_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "::error::Invalid source digest"
+            exit 1
+          fi
+
+      - uses: docker/setup-buildx-action@v3
+        timeout-minutes: 5
+
+      - name: Log in to Docker Hub
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+        timeout-minutes: 5
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+        timeout-minutes: 5
+
+      - name: Promote immutable digest
+        id: promote
+        env:
+          VERSION: ${{ inputs.version }}
+          SOURCE_DIGEST: ${{ inputs.source_digest }}
+          DRY_RUN: ${{ inputs.dry_run }}
+          COMMIT_SHA: ${{ github.sha }}
+          GIT_REF: ${{ github.ref }}
+          GIT_REF_NAME: ${{ github.ref_name }}
+          WORKFLOW_RUN_ID: ${{ github.run_id }}
+          WORKFLOW_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        timeout-minutes: 15
+        run: |
+          set -uo pipefail
+          python3 <<'PY'
+          import json
+          import os
+          import re
+          import subprocess
+          from datetime import datetime, timezone
+          from pathlib import Path
+
+          digest_pattern = re.compile(r"sha256:[0-9a-f]{64}\Z")
+          registries = {
+              "docker_hub": "makroumi/slowql",
+              "ghcr": "ghcr.io/slowql/slowql",
+          }
+          version = os.environ["VERSION"]
+          source_digest = os.environ["SOURCE_DIGEST"]
+          dry_run = os.environ["DRY_RUN"].lower() == "true"
+          record_path = Path("promotion-record.json")
+
+          record = {
+              "schema": "slowql.image-promotion/v1",
+              "schema_version": 1,
+              "source_digest": source_digest,
+              "dry_run": dry_run,
+              "version": version,
+              "context": {
+                  "commit_sha": os.environ["COMMIT_SHA"],
+                  "git_ref": os.environ["GIT_REF"],
+                  "git_ref_name": os.environ["GIT_REF_NAME"],
+                  "workflow_run_id": os.environ["WORKFLOW_RUN_ID"],
+                  "workflow_run_url": os.environ["WORKFLOW_RUN_URL"],
+              },
+              "registries": {},
+              "verification": {
+                  "status": "failed",
+                  "sources_match": False,
+                  "destinations_match": False,
+                  "destinations_ready": False,
+              },
+              "timestamp_utc": datetime.now(timezone.utc).isoformat(),
+          }
+
+          def write_record():
+              record["timestamp_utc"] = datetime.now(timezone.utc).isoformat()
+              record_path.write_text(
+                  json.dumps(record, indent=2, ensure_ascii=True) + "\n",
+                  encoding="utf-8",
+                  newline="\n",
+              )
+
+          def command(reference, raw=False):
+              args = ["docker", "buildx", "imagetools", "inspect"]
+              if raw:
+                  args.append("--raw")
+              args.extend([
+                  reference,
+                  "--format",
+                  "{{json .Manifest}}",
+              ])
+              if raw:
+                  args = ["docker", "buildx", "imagetools", "inspect", "--raw", reference]
+              return args
+
+          def missing_error(stderr, stdout):
+              text = f"{stderr}\n{stdout}".lower()
+              authorization_markers = (
+                  "requested access to the resource is denied",
+                  "unauthorized",
+                  "authentication required",
+                  "no basic auth credentials",
+                  "denied:",
+              )
+              network_markers = (
+                  "timeout",
+                  "timed out",
+                  "connection refused",
+                  "tls",
+                  "no route to host",
+                  "temporary failure",
+              )
+              if any(marker in text for marker in authorization_markers + network_markers):
+                  return False
+              return (
+                  "manifest unknown" in text
+                  or "no such manifest" in text
+                  or "manifest not found" in text
+              )
+
+          def inspect(reference, allow_missing=False):
+              result = subprocess.run(
+                  command(reference),
+                  check=False,
+                  capture_output=True,
+                  text=True,
+              )
+              if result.returncode != 0:
+                  if missing_error(result.stderr, result.stdout) and allow_missing:
+                      return None
+                  raise RuntimeError(
+                      f"Unable to inspect {reference}: "
+                      f"{result.stderr.strip() or result.stdout.strip()}"
+                  )
+              try:
+                  descriptor = json.loads(result.stdout)
+                  if isinstance(descriptor, str):
+                      descriptor = json.loads(descriptor)
+              except json.JSONDecodeError as error:
+                  raise RuntimeError(
+                      f"Invalid structured inspection output for {reference}: {error}"
+                  ) from error
+              if not isinstance(descriptor, dict):
+                  raise RuntimeError(f"Unexpected structured inspection output for {reference}")
+              digest = descriptor.get("digest")
+              if not isinstance(digest, str) or not digest_pattern.fullmatch(digest):
+                  raise RuntimeError(f"Invalid digest for {reference}: {digest}")
+              return digest
+
+          def outcome(image, destination, status, digest=None, error=None):
+              value = {
+                  "image": image,
+                  "destination": destination,
+                  "status": status,
+              }
+              if digest is not None:
+                  value["digest"] = digest
+              if error is not None:
+                  value["error"] = error
+              return value
+
+          try:
+              if not digest_pattern.fullmatch(source_digest):
+                  raise RuntimeError("Invalid source_digest")
+
+              source_matches = True
+              source_states = {}
+              source_details = {}
+              for registry_name, image in registries.items():
+                  destination = f"{image}:{version}"
+                  try:
+                      source_digest_observed = inspect(f"{image}@{source_digest}")
+                      if source_digest_observed is None:
+                          source_matches = False
+                          source_states[registry_name] = "source_missing"
+                          source_details[registry_name] = {"source_status": "source_missing"}
+                          continue
+                      if source_digest_observed != source_digest:
+                          source_matches = False
+                          source_states[registry_name] = "source_mismatch"
+                          source_details[registry_name] = {
+                              "source_status": "source_mismatch",
+                              "source_observed_digest": source_digest_observed,
+                          }
+                          continue
+                      source_states[registry_name] = "matched"
+                      source_details[registry_name] = {
+                          "source_status": "matched",
+                          "source_observed_digest": source_digest_observed,
+                      }
+                  except Exception as error:
+                      source_matches = False
+                      source_states[registry_name] = "inspection_error"
+                      source_details[registry_name] = {
+                          "source_status": "inspection_error",
+                          "error": str(error),
+                      }
+
+              for registry_name, image in registries.items():
+                  destination = f"{image}:{version}"
+                  if registry_name not in record["registries"]:
+                      record["registries"][registry_name] = outcome(
+                          image, destination, "pending_destination_validation"
+                      )
+                  record["registries"][registry_name].update(source_details[registry_name])
+
+              record["verification"]["sources_match"] = all(
+                  state == "matched" for state in source_states.values()
+              ) and len(source_states) == len(registries)
+
+              if not record["verification"]["sources_match"]:
+                  raise RuntimeError("Immutable source validation failed")
+
+              destination_states = {}
+              for registry_name, image in registries.items():
+                  destination = f"{image}:{version}"
+                  try:
+                      destination_digest = inspect(destination, allow_missing=True)
+                      if destination_digest is None:
+                          destination_states[registry_name] = "eligible"
+                          record["registries"][registry_name] = outcome(
+                              image,
+                              destination,
+                              "dry_run_eligible" if dry_run else "eligible",
+                          )
+                      elif destination_digest == source_digest:
+                          destination_states[registry_name] = "satisfied"
+                          record["registries"][registry_name] = outcome(
+                              image,
+                              destination,
+                              "already_satisfied",
+                              destination_digest,
+                          )
+                      else:
+                          destination_states[registry_name] = "mismatch"
+                          record["registries"][registry_name] = outcome(
+                              image,
+                              destination,
+                              "destination_mismatch",
+                              destination_digest,
+                              f"Destination resolves to {destination_digest}",
+                          )
+                  except Exception as error:
+                      destination_states[registry_name] = "inspection_error"
+                      record["registries"][registry_name] = outcome(
+                          image, destination, "inspection_error", error=str(error)
+                      )
+
+              for registry_name in registries:
+                  record["registries"][registry_name].update(source_details[registry_name])
+
+              if any(
+                  state in ("mismatch", "inspection_error")
+                  for state in destination_states.values()
+              ):
+                  raise RuntimeError("Source or destination validation failed")
+
+              if dry_run:
+                  record["verification"]["destinations_match"] = all(
+                      destination_states.get(name) == "satisfied"
+                      for name in registries
+                  )
+                  record["verification"]["destinations_ready"] = all(
+                      destination_states.get(name) in ("satisfied", "eligible")
+                      for name in registries
+                  )
+                  record["verification"]["status"] = "dry_run_passed"
+                  write_record()
+                  print("Dry run passed; no destination tags were created")
+                  raise SystemExit(0)
+
+              # Recheck all destinations immediately before the mutation phase.
+              for registry_name, image in registries.items():
+                  destination = f"{image}:{version}"
+                  try:
+                      destination_digest = inspect(destination, allow_missing=True)
+                      if destination_digest is not None and destination_digest != source_digest:
+                          raise RuntimeError(
+                              f"{destination} changed to {destination_digest}; refusing overwrite"
+                          )
+                  except Exception as error:
+                      record["registries"][registry_name]["status"] = "pre_mutation_inspection_error"
+                      record["registries"][registry_name]["error"] = str(error)
+                      raise RuntimeError("Pre-mutation destination recheck failed")
+
+              for registry_name, image in registries.items():
+                  destination = f"{image}:{version}"
+                  source = f"{image}@{source_digest}"
+                  try:
+                      destination_digest = inspect(destination, allow_missing=True)
+                      if destination_digest == source_digest:
+                          record["registries"][registry_name]["status"] = "already_satisfied"
+                          record["registries"][registry_name]["digest"] = destination_digest
+                          record["registries"][registry_name]["creation_status"] = "already_satisfied"
+                          continue
+                      if destination_digest is not None:
+                          record["registries"][registry_name]["status"] = "destination_mismatch"
+                          record["registries"][registry_name]["digest"] = destination_digest
+                          record["registries"][registry_name]["creation_status"] = "not_attempted"
+                          record["registries"][registry_name]["error"] = (
+                              f"{destination} changed during promotion"
+                          )
+                          continue
+                  except Exception as error:
+                      record["registries"][registry_name]["status"] = "mutation_inspection_error"
+                      record["registries"][registry_name]["error"] = str(error)
+                      record["registries"][registry_name]["creation_status"] = "not_attempted"
+                      continue
+                  try:
+                      result = subprocess.run(
+                          [
+                              "docker",
+                              "buildx",
+                              "imagetools",
+                              "create",
+                              "--tag",
+                              destination,
+                              source,
+                          ],
+                          check=False,
+                          capture_output=True,
+                          text=True,
+                      )
+                  except Exception as error:
+                      record["registries"][registry_name]["creation_status"] = "creation_error"
+                      record["registries"][registry_name]["creation_error"] = str(error)
+                      continue
+                  if result.returncode != 0:
+                      record["registries"][registry_name]["creation_status"] = "creation_failed"
+                      record["registries"][registry_name]["create_exit_code"] = result.returncode
+                      record["registries"][registry_name]["creation_error"] = (
+                          result.stderr.strip() or result.stdout.strip()
+                      )
+                      continue
+
+                  record["registries"][registry_name]["creation_status"] = "created"
+                  record["registries"][registry_name]["create_exit_code"] = 0
+
+              final_matches = True
+              for registry_name, image in registries.items():
+                  destination = f"{image}:{version}"
+                  try:
+                      observed = inspect(destination, allow_missing=True)
+                  except Exception as error:
+                      final_matches = False
+                      record["registries"][registry_name]["status"] = "final_inspection_error"
+                      record["registries"][registry_name]["verification_status"] = "inspection_error"
+                      record["registries"][registry_name]["error"] = (
+                          f"Final destination inspection failed: {error}"
+                      )
+                      continue
+                  if observed != source_digest:
+                      final_matches = False
+                      record["registries"][registry_name]["status"] = "final_verification_failed"
+                      record["registries"][registry_name]["verification_status"] = "mismatch"
+                      record["registries"][registry_name]["digest"] = observed
+                      record["registries"][registry_name]["error"] = (
+                          f"Final destination digest is {observed}"
+                      )
+                  else:
+                      record["registries"][registry_name]["digest"] = observed
+                      record["registries"][registry_name]["status"] = "verified"
+                      record["registries"][registry_name]["verification_status"] = "verified"
+
+              record["verification"]["destinations_match"] = final_matches
+              record["verification"]["status"] = (
+                  "passed" if final_matches else "failed"
+              )
+              write_record()
+              if not final_matches:
+                  raise RuntimeError("Final destination verification failed")
+
+          except SystemExit:
+              raise
+          except Exception as error:
+              print(f"::error::{error}", flush=True)
+              record["verification"]["status"] = "failed"
+              write_record()
+              raise SystemExit(1)
+          else:
+              write_record()
+          PY
+
+      - name: Upload promotion record
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: promotion-record-${{ inputs.version }}
+          path: promotion-record.json
+          if-no-files-found: ignore
+        timeout-minutes: 5
+
+      - name: Fail promotion after record upload
+        if: ${{ always() && steps.promote.outcome == 'failure' }}
+        timeout-minutes: 5
+        run: exit 1
