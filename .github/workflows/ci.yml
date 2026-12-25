@@ -287,14 +287,180 @@ jobs:
         uses: actions/download-artifact@v4
         with:
           path: artifacts/
+          merge-multiple: false
+
+      - name: Verify release artifacts and generate manifest
+        env:
+          GITHUB_REF_NAME: ${{ github.ref_name }}
+          GITHUB_SHA: ${{ github.sha }}
+          GITHUB_REF: ${{ github.ref }}
+        run: |
+          set -euo pipefail
+          python3 <<'PY'
+          import hashlib
+          import json
+          import os
+          import re
+          import shutil
+          from pathlib import Path
+
+          expected = [
+              ("slowql-linux-amd64", "slowql", "x86_64-unknown-linux-musl"),
+              ("slowql-linux-arm64", "slowql", "aarch64-unknown-linux-musl"),
+              ("slowql-macos-amd64", "slowql", "x86_64-apple-darwin"),
+              ("slowql-macos-arm64", "slowql", "aarch64-apple-darwin"),
+              ("slowql-windows-amd64.exe", "slowql.exe", "x86_64-pc-windows-msvc"),
+          ]
+          artifacts_dir = Path("artifacts")
+          required_metadata = (
+              "target_triple",
+              "artifact_name",
+              "commit_sha",
+              "git_ref",
+              "git_ref_name",
+              "binary_sha256",
+              "cargo_lock_sha256",
+              "rustc_verbose",
+              "cargo_version",
+          )
+
+          def sha256(path):
+              digest = hashlib.sha256()
+              with path.open("rb") as source:
+                  for chunk in iter(lambda: source.read(1024 * 1024), b""):
+                      digest.update(chunk)
+              return digest.hexdigest()
+
+          commit_sha = os.environ["GITHUB_SHA"]
+          git_ref = os.environ["GITHUB_REF"]
+          git_ref_name = os.environ["GITHUB_REF_NAME"]
+          version_pattern = r"v(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?"
+          if not re.fullmatch(version_pattern, git_ref_name) or git_ref != f"refs/tags/{git_ref_name}":
+              raise SystemExit(f"Unexpected release tag: ref={git_ref}, ref_name={git_ref_name}")
+          release_version = git_ref_name[1:]
+
+          cargo_lock_sha256 = sha256(Path("Cargo.lock"))
+          records = []
+          cargo_lock_hashes = set()
+          release_assets_dir = Path("release-assets")
+          if release_assets_dir.exists():
+              shutil.rmtree(release_assets_dir)
+          release_assets_dir.mkdir()
+
+          for artifact_name, binary_name, target_triple in expected:
+              artifact_dir = artifacts_dir / artifact_name
+              if not artifact_dir.is_dir():
+                  raise SystemExit(f"Missing artifact directory: {artifact_dir}")
+
+              binary_path = artifact_dir / binary_name
+              sidecar_path = artifact_dir / f"{artifact_name}.sha256"
+              metadata_path = artifact_dir / "build-metadata.json"
+
+              if not binary_path.is_file() or binary_path.stat().st_size == 0:
+                  raise SystemExit(f"Missing or empty binary: {binary_path}")
+              if not sidecar_path.is_file():
+                  raise SystemExit(f"Missing checksum sidecar: {sidecar_path}")
+              if not metadata_path.is_file():
+                  raise SystemExit(f"Missing build metadata: {metadata_path}")
+
+              sidecar = sidecar_path.read_text(encoding="utf-8").strip()
+              match = re.fullmatch(r"([0-9A-Fa-f]{64})[ \t]+\*?(.+)", sidecar)
+              if not match:
+                  raise SystemExit(f"Invalid checksum sidecar: {sidecar_path}")
+              sidecar_hash, sidecar_filename = match.groups()
+              if sidecar_filename != binary_name:
+                  raise SystemExit(
+                      f"Checksum filename mismatch for {artifact_name}: "
+                      f"{sidecar_filename!r} != {binary_name!r}"
+                  )
+
+              actual_hash = sha256(binary_path)
+              if sidecar_hash.lower() != actual_hash:
+                  raise SystemExit(f"Checksum mismatch for {binary_path}")
+
+              try:
+                  metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+              except (json.JSONDecodeError, UnicodeDecodeError) as error:
+                  raise SystemExit(f"Invalid build metadata {metadata_path}: {error}") from error
+
+              missing = [field for field in required_metadata if field not in metadata]
+              if missing:
+                  raise SystemExit(f"Missing metadata fields in {metadata_path}: {', '.join(missing)}")
+              string_fields = ("rustc_verbose", "cargo_version", "binary_sha256", "cargo_lock_sha256")
+              invalid_strings = [
+                  field for field in string_fields
+                  if not isinstance(metadata[field], str) or not metadata[field].strip()
+              ]
+              if invalid_strings:
+                  raise SystemExit(
+                      f"Metadata fields must be nonempty strings in {metadata_path}: "
+                      f"{', '.join(invalid_strings)}"
+                  )
+
+              if metadata["target_triple"] != target_triple:
+                  raise SystemExit(f"target_triple mismatch for {artifact_name}")
+              if metadata["artifact_name"] != artifact_name:
+                  raise SystemExit(f"artifact_name mismatch for {artifact_name}")
+              if metadata["commit_sha"] != commit_sha:
+                  raise SystemExit(f"commit_sha mismatch for {artifact_name}")
+              if metadata["git_ref"] != git_ref:
+                  raise SystemExit(f"git_ref mismatch for {artifact_name}")
+              if metadata["git_ref_name"] != git_ref_name:
+                  raise SystemExit(f"git_ref_name mismatch for {artifact_name}")
+              if metadata["binary_sha256"].lower() != actual_hash:
+                  raise SystemExit(f"binary_sha256 mismatch for {artifact_name}")
+              if not re.fullmatch(r"[0-9a-f]{64}", metadata["binary_sha256"].lower()):
+                  raise SystemExit(f"Invalid binary_sha256 for {artifact_name}")
+              if not re.fullmatch(r"[0-9a-f]{64}", metadata["cargo_lock_sha256"].lower()):
+                  raise SystemExit(f"Invalid cargo_lock_sha256 for {artifact_name}")
+
+              cargo_lock_hashes.add(metadata["cargo_lock_sha256"].lower())
+              records.append({
+                  "artifact_name": artifact_name,
+                  "binary_filename": artifact_name,
+                  "target_triple": target_triple,
+                  "sha256": actual_hash,
+                  "rustc_verbose": metadata["rustc_verbose"],
+                  "cargo_version": metadata["cargo_version"],
+              })
+              shutil.copyfile(binary_path, release_assets_dir / artifact_name)
+
+          if len(cargo_lock_hashes) != 1:
+              raise SystemExit(f"Inconsistent Cargo.lock hashes: {sorted(cargo_lock_hashes)}")
+          if next(iter(cargo_lock_hashes)) != cargo_lock_sha256:
+              raise SystemExit("Build Cargo.lock hash does not match the release checkout")
+
+          with (release_assets_dir / "SHA256SUMS").open("w", encoding="utf-8", newline="\n") as checksums:
+              for artifact_name, binary_name, _ in expected:
+                  binary_path = release_assets_dir / artifact_name
+                  checksums.write(f"{sha256(binary_path)}  {artifact_name}\n")
+
+          manifest = {
+              "schema": "slowql.release-manifest/v1",
+              "schema_version": 1,
+              "release_version": release_version,
+              "version": release_version,
+              "git_tag": git_ref_name,
+              "commit_sha": commit_sha,
+              "cargo_lock_sha256": cargo_lock_sha256,
+              "artifacts": records,
+          }
+          with (release_assets_dir / "release-manifest.json").open("w", encoding="utf-8", newline="\n") as output:
+              json.dump(manifest, output, indent=2, ensure_ascii=True)
+              output.write("\n")
+          PY
+          cd release-assets
+          sha256sum -c SHA256SUMS
 
       - name: Create release
         uses: softprops/action-gh-release@v2
         with:
           generate_release_notes: true
           files: |
-            artifacts/slowql-linux-amd64/slowql
-            artifacts/slowql-linux-arm64/slowql
-            artifacts/slowql-macos-amd64/slowql
-            artifacts/slowql-macos-arm64/slowql
-            artifacts/slowql-windows-amd64.exe/slowql.exe
+            release-assets/slowql-linux-amd64
+            release-assets/slowql-linux-arm64
+            release-assets/slowql-macos-amd64
+            release-assets/slowql-macos-arm64
+            release-assets/slowql-windows-amd64.exe
+            release-assets/SHA256SUMS
+            release-assets/release-manifest.json
