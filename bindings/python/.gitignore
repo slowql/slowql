@@ -1,0 +1,19 @@
+# Rust build artifacts
+target/
+
+# Python generated files
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.venv/
+venv/
+build/
+dist/
+*.egg-info/
+*.whl
+*.so
+*.pyd
+.coverage
+htmlcov/
