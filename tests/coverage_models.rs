@@ -147,10 +147,7 @@ fn config_find_and_load_yaml() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("slowql.yaml");
     std::fs::write(&path, "analysis:\n  dialect: mysql\n").unwrap();
-    let original = std::env::current_dir().unwrap();
-    std::env::set_current_dir(dir.path()).ok();
-    let config = Config::find_and_load();
-    std::env::set_current_dir(original).ok();
+    let config = with_cwd(dir.path(), Config::find_and_load);
     let _ = config;
 }
 
