@@ -189,6 +189,7 @@ jobs:
     name: Publish Rust crate to crates.io
     needs: validate
     runs-on: ubuntu-latest
+    environment: crates-io
     permissions:
       id-token: write
     steps:
