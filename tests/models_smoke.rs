@@ -1,4 +1,4 @@
-use slowql_lib::models::{AnalysisResult, Dimension, Issue, Location, Severity};
+use slowql::models::{AnalysisResult, Dimension, Issue, Location, Severity};
 
 #[test]
 fn severity_order_is_correct() {
@@ -128,12 +128,12 @@ fn issue_with_methods() {
         Location::new(1, 1),
         "snip",
     )
-    .with_category(slowql_lib::models::issue::Category::SecInjection)
+    .with_category(slowql::models::issue::Category::SecInjection)
     .with_impact("bad things happen")
     .with_tags(vec!["tag1".to_string()]);
     assert_eq!(
         issue.category,
-        Some(slowql_lib::models::issue::Category::SecInjection)
+        Some(slowql::models::issue::Category::SecInjection)
     );
     assert_eq!(issue.impact.as_deref(), Some("bad things happen"));
     assert_eq!(issue.tags, vec!["tag1".to_string()]);
@@ -141,7 +141,7 @@ fn issue_with_methods() {
 
 #[test]
 fn issue_with_fix() {
-    let fix = slowql_lib::models::Fix::safe("fix it", "= NULL", "IS NULL", "TEST-001");
+    let fix = slowql::models::Fix::safe("fix it", "= NULL", "IS NULL", "TEST-001");
     assert!(fix.is_safe);
     let issue = Issue::new(
         "TEST-001",
@@ -207,30 +207,30 @@ fn result_sorted_by_severity() {
 fn rule_confidence_parse() {
     assert_eq!(
         "proven"
-            .parse::<slowql_lib::models::issue::RuleConfidence>()
+            .parse::<slowql::models::issue::RuleConfidence>()
             .unwrap(),
-        slowql_lib::models::issue::RuleConfidence::Proven
+        slowql::models::issue::RuleConfidence::Proven
     );
     assert_eq!(
         "contextual"
-            .parse::<slowql_lib::models::issue::RuleConfidence>()
+            .parse::<slowql::models::issue::RuleConfidence>()
             .unwrap(),
-        slowql_lib::models::issue::RuleConfidence::Contextual
+        slowql::models::issue::RuleConfidence::Contextual
     );
     assert_eq!(
         "advisory"
-            .parse::<slowql_lib::models::issue::RuleConfidence>()
+            .parse::<slowql::models::issue::RuleConfidence>()
             .unwrap(),
-        slowql_lib::models::issue::RuleConfidence::Advisory
+        slowql::models::issue::RuleConfidence::Advisory
     );
     assert!("invalid"
-        .parse::<slowql_lib::models::issue::RuleConfidence>()
+        .parse::<slowql::models::issue::RuleConfidence>()
         .is_err());
 }
 
 #[test]
 fn query_is_select() {
-    let q = slowql_lib::models::Query {
+    let q = slowql::models::Query {
         query_type: Some("SELECT".to_string()),
         ..Default::default()
     };
@@ -242,7 +242,7 @@ fn query_is_select() {
 
 #[test]
 fn query_is_insert() {
-    let q = slowql_lib::models::Query {
+    let q = slowql::models::Query {
         query_type: Some("INSERT".to_string()),
         ..Default::default()
     };
@@ -252,7 +252,7 @@ fn query_is_insert() {
 
 #[test]
 fn query_raw_upper_cached() {
-    let q = slowql_lib::models::Query {
+    let q = slowql::models::Query {
         raw: "select * from users".to_string(),
         ..Default::default()
     };
@@ -263,7 +263,7 @@ fn query_raw_upper_cached() {
 
 #[test]
 fn query_raw_lower_cached() {
-    let q = slowql_lib::models::Query {
+    let q = slowql::models::Query {
         raw: "SELECT * FROM Users".to_string(),
         ..Default::default()
     };
@@ -272,7 +272,7 @@ fn query_raw_lower_cached() {
 
 #[test]
 fn query_has_keyword() {
-    let q = slowql_lib::models::Query {
+    let q = slowql::models::Query {
         raw: "SELECT * FROM users WHERE id = 1".to_string(),
         ..Default::default()
     };
@@ -283,7 +283,7 @@ fn query_has_keyword() {
 
 #[test]
 fn query_snippet() {
-    let q = slowql_lib::models::Query {
+    let q = slowql::models::Query {
         raw: "SELECT * FROM users WHERE id = 1".to_string(),
         ..Default::default()
     };
@@ -294,7 +294,7 @@ fn query_snippet() {
 #[test]
 fn query_snippet_respects_utf8_boundaries() {
     let raw = "SELECT fidèle ORDER BY id";
-    let q = slowql_lib::models::Query {
+    let q = slowql::models::Query {
         raw: raw.to_string(),
         ..Default::default()
     };
@@ -313,7 +313,7 @@ fn query_snippet_respects_utf8_boundaries() {
 
 #[test]
 fn query_is_templated_python() {
-    let q = slowql_lib::models::Query {
+    let q = slowql::models::Query {
         raw: "SELECT * FROM %s WHERE id = %s".to_string(),
         ..Default::default()
     };
@@ -322,7 +322,7 @@ fn query_is_templated_python() {
 
 #[test]
 fn query_is_templated_ruby() {
-    let q = slowql_lib::models::Query {
+    let q = slowql::models::Query {
         raw: "SELECT * FROM #{table} WHERE id = 1".to_string(),
         ..Default::default()
     };
@@ -331,7 +331,7 @@ fn query_is_templated_ruby() {
 
 #[test]
 fn query_is_templated_go() {
-    let q = slowql_lib::models::Query {
+    let q = slowql::models::Query {
         raw: "SELECT * FROM {{ .Ident .Table }} WHERE id = 1".to_string(),
         ..Default::default()
     };
@@ -340,7 +340,7 @@ fn query_is_templated_go() {
 
 #[test]
 fn query_not_templated() {
-    let q = slowql_lib::models::Query {
+    let q = slowql::models::Query {
         raw: "SELECT * FROM users WHERE id = 1".to_string(),
         ..Default::default()
     };

@@ -1,6 +1,6 @@
-use slowql_lib::models::{Location, Query};
-use slowql_lib::rules::security::injection::rules as injection_rules;
-use slowql_lib::rules::Rule;
+use slowql::models::{Location, Query};
+use slowql::rules::security::injection::rules as injection_rules;
+use slowql::rules::Rule;
 
 fn query(sql: &str, dialect: &str, query_type: &str) -> Query {
     Query {

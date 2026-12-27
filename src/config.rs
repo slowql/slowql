@@ -2,6 +2,29 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::path::Path;
 
+const MAX_CONFIG_FILE_SIZE: u64 = 10 * 1024 * 1024;
+
+fn read_config_file(path: &Path) -> Result<String, String> {
+    use std::io::Read;
+
+    let file =
+        std::fs::File::open(path).map_err(|e| format!("Cannot read {}: {}", path.display(), e))?;
+    let mut bytes = Vec::new();
+
+    file.take(MAX_CONFIG_FILE_SIZE + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| format!("Cannot read {}: {}", path.display(), e))?;
+
+    if bytes.len() as u64 > MAX_CONFIG_FILE_SIZE {
+        return Err(format!(
+            "Configuration file {} exceeds the maximum allowed size of 10 MiB",
+            path.display()
+        ));
+    }
+
+    String::from_utf8(bytes).map_err(|e| format!("Cannot read {} as UTF-8: {}", path.display(), e))
+}
+
 /// Per-table metadata for rules that require knowledge about table characteristics.
 /// Users declare this in slowql.yaml to enable metadata-dependent rules.
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -162,23 +185,20 @@ impl Default for OutputConfig {
 impl Config {
     /// Load config from a TOML file.
     pub fn from_toml(path: &Path) -> Result<Self, String> {
-        let content = std::fs::read_to_string(path)
-            .map_err(|e| format!("Cannot read {}: {}", path.display(), e))?;
+        let content = read_config_file(path)?;
         toml::from_str(&content).map_err(|e| format!("Invalid TOML in {}: {}", path.display(), e))
     }
 
     /// Load config from a YAML file.
     pub fn from_yaml(path: &Path) -> Result<Self, String> {
-        let content = std::fs::read_to_string(path)
-            .map_err(|e| format!("Cannot read {}: {}", path.display(), e))?;
+        let content = read_config_file(path)?;
         serde_yaml::from_str(&content)
             .map_err(|e| format!("Invalid YAML in {}: {}", path.display(), e))
     }
 
     /// Load config from a JSON file.
     pub fn from_json(path: &Path) -> Result<Self, String> {
-        let content = std::fs::read_to_string(path)
-            .map_err(|e| format!("Cannot read {}: {}", path.display(), e))?;
+        let content = read_config_file(path)?;
         serde_json::from_str(&content)
             .map_err(|e| format!("Invalid JSON in {}: {}", path.display(), e))
     }
@@ -220,15 +240,20 @@ impl Config {
             // Check pyproject.toml
             let pyproject = current.join("pyproject.toml");
             if pyproject.exists() {
-                if let Ok(content) = std::fs::read_to_string(&pyproject) {
-                    if let Ok(val) = toml::from_str::<toml::Value>(&content) {
-                        if let Some(tool) = val.get("tool") {
-                            if let Some(slowql) = tool.get("slowql") {
-                                if let Ok(config) = slowql.clone().try_into::<Config>() {
-                                    return config;
+                match read_config_file(&pyproject) {
+                    Ok(content) => {
+                        if let Ok(val) = toml::from_str::<toml::Value>(&content) {
+                            if let Some(tool) = val.get("tool") {
+                                if let Some(slowql) = tool.get("slowql") {
+                                    if let Ok(config) = slowql.clone().try_into::<Config>() {
+                                        return config;
+                                    }
                                 }
                             }
                         }
+                    }
+                    Err(e) => {
+                        eprintln!("Warning: failed to load {}: {}", pyproject.display(), e);
                     }
                 }
             }
@@ -307,6 +332,17 @@ fail_on = "critical"
         let path = dir.path().join("bad.json");
         std::fs::write(&path, "not json").unwrap();
         assert!(Config::from_json(&path).is_err());
+    }
+
+    #[test]
+    fn load_toml_rejects_oversized_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("large.toml");
+        let file = std::fs::File::create(&path).unwrap();
+        file.set_len(MAX_CONFIG_FILE_SIZE + 1).unwrap();
+
+        let error = Config::from_toml(&path).unwrap_err();
+        assert!(error.contains("exceeds the maximum allowed size"));
     }
 
     #[test]

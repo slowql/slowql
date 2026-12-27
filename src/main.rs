@@ -1,3 +1,3 @@
 fn main() {
-    std::process::exit(slowql_lib::cli::run());
+    std::process::exit(slowql::cli::run());
 }

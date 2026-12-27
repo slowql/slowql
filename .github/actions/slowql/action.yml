@@ -19,7 +19,7 @@ inputs:
     required: false
     default: '3.12'
   extra-args:
-    description: 'Additional arguments to pass to the slowql cli'
+    description: 'Additional arguments to pass to the slowql cli (shell-style quoting supported)'
     required: false
     default: ''
 
@@ -40,18 +40,38 @@ runs:
 
     - name: Run SlowQL Analysis
       shell: bash
+      env:
+        INPUT_PATH: ${{ inputs.path }}
+        INPUT_FAIL_ON: ${{ inputs.fail-on }}
+        INPUT_FORMAT: ${{ inputs.format }}
+        INPUT_EXTRA_ARGS: ${{ inputs.extra-args }}
       run: |
         set -euo pipefail
-        # Use shopt nullglob to handle no matches gracefully
-        shopt -s globstar nullglob
-        FILES=(${{ inputs.path }})
-        if [ ${#FILES[@]} -eq 0 ]; then
-          echo "::error::No SQL files found matching path: ${{ inputs.path }}"
-          exit 1
-        fi
-        echo "Running SlowQL on ${#FILES[@]} files..."
-        slowql --non-interactive \
-               --fail-on ${{ inputs.fail-on }} \
-               --format ${{ inputs.format }} \
-               ${{ inputs.extra-args }} \
-               "${FILES[@]}"
+        python - <<'PY'
+        import glob
+        import os
+        import shlex
+        import subprocess
+        import sys
+
+        pattern = os.environ["INPUT_PATH"]
+        files = sorted(glob.glob(pattern, recursive=True))
+
+        if not files:
+            print(f"No SQL files found matching path: {pattern}", file=sys.stderr)
+            sys.exit(1)
+
+        extra_args = shlex.split(os.environ["INPUT_EXTRA_ARGS"])
+
+        args = [
+            "slowql",
+            "--non-interactive",
+            "--fail-on", os.environ["INPUT_FAIL_ON"],
+            "--format", os.environ["INPUT_FORMAT"],
+            *extra_args,
+            *files,
+        ]
+
+        print(f"Running SlowQL on {len(files)} files...")
+        sys.exit(subprocess.run(args, check=False).returncode)
+        PY

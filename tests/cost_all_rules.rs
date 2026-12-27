@@ -1,6 +1,6 @@
-use slowql_lib::models::{Location, Query};
-use slowql_lib::rules::cost;
-use slowql_lib::rules::Rule;
+use slowql::models::{Location, Query};
+use slowql::rules::cost;
+use slowql::rules::Rule;
 fn q(sql: &str, dialect: &str, qt: &str) -> Query {
     Query {
         raw: sql.to_string(),
@@ -221,8 +221,8 @@ fn partition_001_no_metadata_no_fire() {
 
 #[test]
 fn partition_001_with_context_fires() {
-    use slowql_lib::config::TableMetadata;
-    use slowql_lib::rules::base::RuleContext;
+    use slowql::config::TableMetadata;
+    use slowql::rules::base::RuleContext;
 
     let r = all();
     let rule = find(&r, "COST-PARTITION-001");
@@ -247,7 +247,7 @@ fn partition_001_with_context_fires() {
         "SELECT",
     );
     query.tables = vec!["transactions".to_string()];
-    query.facts = Some(slowql_lib::query_analysis::QueryFacts::from_sql(
+    query.facts = Some(slowql::query_analysis::QueryFacts::from_sql(
         &query.raw,
         "postgresql",
     ));
@@ -261,8 +261,8 @@ fn partition_001_with_context_fires() {
 
 #[test]
 fn partition_001_with_context_no_fire_when_partition_col_present() {
-    use slowql_lib::config::TableMetadata;
-    use slowql_lib::rules::base::RuleContext;
+    use slowql::config::TableMetadata;
+    use slowql::rules::base::RuleContext;
 
     let r = all();
     let rule = find(&r, "COST-PARTITION-001");
@@ -287,7 +287,7 @@ fn partition_001_with_context_no_fire_when_partition_col_present() {
         "SELECT",
     );
     query.tables = vec!["transactions".to_string()];
-    query.facts = Some(slowql_lib::query_analysis::QueryFacts::from_sql(
+    query.facts = Some(slowql::query_analysis::QueryFacts::from_sql(
         &query.raw,
         "postgresql",
     ));
@@ -300,8 +300,8 @@ fn partition_001_with_context_no_fire_when_partition_col_present() {
 
 #[test]
 fn partition_001_non_partitioned_table_no_fire() {
-    use slowql_lib::config::TableMetadata;
-    use slowql_lib::rules::base::RuleContext;
+    use slowql::config::TableMetadata;
+    use slowql::rules::base::RuleContext;
 
     let r = all();
     let rule = find(&r, "COST-PARTITION-001");
@@ -322,7 +322,7 @@ fn partition_001_non_partitioned_table_no_fire() {
     // Query on a table NOT declared as partitioned: must not fire
     let mut query = q("SELECT * FROM users", "postgresql", "SELECT");
     query.tables = vec!["users".to_string()];
-    query.facts = Some(slowql_lib::query_analysis::QueryFacts::from_sql(
+    query.facts = Some(slowql::query_analysis::QueryFacts::from_sql(
         &query.raw,
         "postgresql",
     ));
@@ -335,9 +335,9 @@ fn partition_001_non_partitioned_table_no_fire() {
 
 #[test]
 fn partition_001_schema_partition_metadata() {
-    use slowql_lib::config::TableMetadata;
-    use slowql_lib::rules::base::RuleContext;
-    use slowql_lib::schema::{Column, Schema, Table};
+    use slowql::config::TableMetadata;
+    use slowql::rules::base::RuleContext;
+    use slowql::schema::{Column, Schema, Table};
     use std::collections::HashMap;
 
     let r = all();
@@ -390,7 +390,7 @@ fn partition_001_schema_partition_metadata() {
         "SELECT",
     );
     query.tables = vec!["events".to_string()];
-    query.facts = Some(slowql_lib::query_analysis::QueryFacts::from_sql(
+    query.facts = Some(slowql::query_analysis::QueryFacts::from_sql(
         &query.raw,
         "postgresql",
     ));
@@ -407,7 +407,7 @@ fn partition_001_schema_partition_metadata() {
         "SELECT",
     );
     query2.tables = vec!["events".to_string()];
-    query2.facts = Some(slowql_lib::query_analysis::QueryFacts::from_sql(
+    query2.facts = Some(slowql::query_analysis::QueryFacts::from_sql(
         &query2.raw,
         "postgresql",
     ));
@@ -491,7 +491,7 @@ fn cross_001() {
         "db1.schema1.table1".to_string(),
         "db2.schema2.table2".to_string(),
     ];
-    query.facts = Some(slowql_lib::query_analysis::QueryFacts::from_sql(
+    query.facts = Some(slowql::query_analysis::QueryFacts::from_sql(
         &query.raw,
         "postgresql",
     ));

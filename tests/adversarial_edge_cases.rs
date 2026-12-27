@@ -2,8 +2,8 @@
 //! Every test documents: the SQL, the context, what should fire, what should NOT fire.
 //! Zero tolerance for false positives. Zero tolerance for false negatives on proven rules.
 
-use slowql_lib::config::Config;
-use slowql_lib::engine::Engine;
+use slowql::config::Config;
+use slowql::engine::Engine;
 
 fn analyze(sql: &str, dialect: Option<&str>, file_path: Option<&str>) -> Vec<(String, String)> {
     // Use contextual mode for rule behavior tests.

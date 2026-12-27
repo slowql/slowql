@@ -1,10 +1,10 @@
 //! Trigger corpus: verifies each rule ID fires on its expected SQL.
 //! Ported from Python tests/e2e/trigger_corpus.py
 
-use slowql_lib::engine::Engine;
+use slowql::engine::Engine;
 
 fn check(sql: &str, dialect: Option<&str>, expected_rule: &str) -> bool {
-    let mut config = slowql_lib::config::Config::default();
+    let mut config = slowql::config::Config::default();
     // Use contextual mode for trigger tests (testing rule behavior, not confidence filtering)
     config.analysis.min_confidence = "contextual".to_string();
     // Enable compliance frameworks for compliance rules

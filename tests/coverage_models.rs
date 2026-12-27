@@ -14,10 +14,10 @@ fn with_cwd<T>(dir: &std::path::Path, f: impl FnOnce() -> T) -> T {
 // Coverage tests for model types, display implementations,
 // and template detection branches.
 
-use slowql_lib::models::*;
+use slowql::models::*;
 
-use slowql_lib::models::query::Query;
-use slowql_lib::models::result::AnalysisResult;
+use slowql::models::query::Query;
+use slowql::models::result::AnalysisResult;
 
 #[test]
 fn severity_display_all() {
@@ -134,7 +134,7 @@ fn is_update_check() {
 
 #[test]
 fn config_serde_defaults() {
-    use slowql_lib::config::Config;
+    use slowql::config::Config;
     let config = Config::default();
     assert_eq!(config.severity.fail_on, "high");
     assert_eq!(config.output.format, "console");
@@ -143,7 +143,7 @@ fn config_serde_defaults() {
 
 #[test]
 fn config_find_and_load_yaml() {
-    use slowql_lib::config::Config;
+    use slowql::config::Config;
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("slowql.yaml");
     std::fs::write(&path, "analysis:\n  dialect: mysql\n").unwrap();
@@ -156,7 +156,7 @@ fn config_find_and_load_yaml() {
 
 #[test]
 fn config_find_and_load_json() {
-    use slowql_lib::config::Config;
+    use slowql::config::Config;
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("slowql.json");
     std::fs::write(&path, r#"{"analysis":{"dialect":"mysql"}}"#).unwrap();

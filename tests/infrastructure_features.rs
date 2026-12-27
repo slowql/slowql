@@ -1,10 +1,8 @@
-use slowql_lib::baseline::Baseline;
-use slowql_lib::config::Config;
-use slowql_lib::context::{
-    classify_source, filter_issues_by_context, APPLICATION, MIGRATION, TEST,
-};
-use slowql_lib::models::{AnalysisResult, Dimension, Issue, Location, Severity};
-use slowql_lib::suppressions::parse_suppressions;
+use slowql::baseline::Baseline;
+use slowql::config::Config;
+use slowql::context::{classify_source, filter_issues_by_context, APPLICATION, MIGRATION, TEST};
+use slowql::models::{AnalysisResult, Dimension, Issue, Location, Severity};
+use slowql::suppressions::parse_suppressions;
 
 #[test]
 fn config_loads_toml() {
@@ -214,7 +212,7 @@ fn config_default_table_metadata_is_empty() {
 
 #[test]
 fn adhoc_unbounded_select_no_perf_scan_003() {
-    use slowql_lib::engine::Engine;
+    use slowql::engine::Engine;
     let engine = Engine::with_default_config();
     // stdin = no file path = adhoc context
     let result = engine.analyze("SELECT * FROM users", Some("postgresql"), None);
@@ -226,7 +224,7 @@ fn adhoc_unbounded_select_no_perf_scan_003() {
 
 #[test]
 fn application_unbounded_select_fires_perf_scan_003() {
-    use slowql_lib::engine::Engine;
+    use slowql::engine::Engine;
     let engine = Engine::with_default_config();
     // .sql file = application context
     let result = engine.analyze(
@@ -242,14 +240,14 @@ fn application_unbounded_select_fires_perf_scan_003() {
 
 #[test]
 fn registry_has_all_rules() {
-    use slowql_lib::engine::Engine;
+    use slowql::engine::Engine;
     let engine = Engine::with_default_config();
     assert!(engine.rule_count() >= 280);
 }
 
 #[test]
 fn registry_filter_by_dimension() {
-    use slowql_lib::engine::Engine;
+    use slowql::engine::Engine;
     let engine = Engine::with_default_config();
     let sec_rules = engine.registry_ref().for_dimension("security");
     assert!(sec_rules.len() >= 50);
@@ -260,8 +258,8 @@ fn registry_filter_by_dimension() {
 
 #[test]
 fn scoring_from_config() {
-    use slowql_lib::config::ComplexityConfig;
-    use slowql_lib::scoring::ComplexityScorer;
+    use slowql::config::ComplexityConfig;
+    use slowql::scoring::ComplexityScorer;
     let config = ComplexityConfig {
         enabled: true,
         threshold_optimal: 30,

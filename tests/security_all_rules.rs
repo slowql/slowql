@@ -1,6 +1,6 @@
-use slowql_lib::models::{Location, Query};
-use slowql_lib::rules::security;
-use slowql_lib::rules::Rule;
+use slowql::models::{Location, Query};
+use slowql::rules::security;
+use slowql::rules::Rule;
 
 fn q(sql: &str, dialect: &str, qt: &str) -> Query {
     Query {
@@ -953,7 +953,7 @@ fn pg_001_pg_sleep_dialect() {
 fn tsql_004_waitfor() {
     // PERF-TSQL-004 lives in the performance module (Dimension::Performance).
     // Verify it is reachable from the performance registry.
-    let r = slowql_lib::rules::performance::all_rules();
+    let r = slowql::rules::performance::all_rules();
     let rule = r
         .iter()
         .find(|r| r.id() == "PERF-TSQL-004")

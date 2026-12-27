@@ -146,6 +146,121 @@ fn update_baseline_file(
     baseline.save(baseline_path)
 }
 
+const MAX_FIX_REPORT_SIZE: u64 = 100 * 1024 * 1024;
+
+fn load_fix_report(path: &std::path::Path) -> Result<Vec<serde_json::Value>, String> {
+    use std::io::Read;
+
+    let file = match std::fs::File::open(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => {
+            return Err(format!(
+                "Cannot read fix report {}: {}",
+                path.display(),
+                error
+            ));
+        }
+    };
+
+    let mut bytes = Vec::new();
+    file.take(MAX_FIX_REPORT_SIZE + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|error| format!("Cannot read fix report {}: {}", path.display(), error))?;
+
+    if bytes.len() as u64 > MAX_FIX_REPORT_SIZE {
+        return Err(format!(
+            "Fix report {} exceeds the maximum allowed size of 100 MiB",
+            path.display()
+        ));
+    }
+
+    serde_json::from_slice(&bytes)
+        .map_err(|error| format!("Invalid JSON fix report {}: {}", path.display(), error))
+}
+
+fn save_fix_report(path: &std::path::Path, entries: &[serde_json::Value]) -> Result<(), String> {
+    let bytes = serde_json::to_vec_pretty(entries)
+        .map_err(|error| format!("Cannot serialize fix report {}: {}", path.display(), error))?;
+
+    if bytes.len() as u64 > MAX_FIX_REPORT_SIZE {
+        return Err(format!(
+            "Updated fix report {} would exceed the maximum allowed size of 100 MiB",
+            path.display()
+        ));
+    }
+
+    std::fs::write(path, bytes)
+        .map_err(|error| format!("Cannot write fix report {}: {}", path.display(), error))
+}
+
+fn resolve_destination_path(path: &std::path::Path) -> Result<PathBuf, String> {
+    match std::fs::canonicalize(path) {
+        Ok(resolved) => Ok(resolved),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            let parent = path
+                .parent()
+                .filter(|parent| !parent.as_os_str().is_empty())
+                .unwrap_or_else(|| std::path::Path::new("."));
+            let filename = path
+                .file_name()
+                .ok_or_else(|| format!("Cannot resolve destination path {}", path.display()))?;
+            let resolved_parent = std::fs::canonicalize(parent).map_err(|error| {
+                format!(
+                    "Cannot resolve destination directory {}: {}",
+                    parent.display(),
+                    error
+                )
+            })?;
+            Ok(resolved_parent.join(filename))
+        }
+        Err(error) => Err(format!(
+            "Cannot resolve destination path {}: {}",
+            path.display(),
+            error
+        )),
+    }
+}
+
+fn validate_fix_report_path(
+    report_path: &std::path::Path,
+    input_paths: &[PathBuf],
+) -> Result<(), String> {
+    let report = resolve_destination_path(report_path)?;
+
+    for input in input_paths {
+        if !input.is_file() {
+            continue;
+        }
+
+        let input_resolved = std::fs::canonicalize(input)
+            .map_err(|error| format!("Cannot resolve input file {}: {}", input.display(), error))?;
+
+        if report == input_resolved {
+            return Err(format!(
+                "Fix report path {} conflicts with input SQL file {}",
+                report_path.display(),
+                input.display()
+            ));
+        }
+
+        if let Some(input_str) = input.to_str() {
+            let backup_path = PathBuf::from(format!("{}.bak", input_str));
+            let backup_resolved = resolve_destination_path(&backup_path)?;
+
+            if report == backup_resolved {
+                return Err(format!(
+                    "Fix report path {} conflicts with backup file {}",
+                    report_path.display(),
+                    backup_path.display()
+                ));
+            }
+        }
+    }
+
+    Ok(())
+}
+
 pub fn run() -> i32 {
     let cli = Cli::parse();
     run_with_cli(cli, None)
@@ -494,6 +609,17 @@ output:
     // Apply autofixes if requested
     if cli.fix || cli.diff {
         use crate::autofixer::AutoFixer;
+        let mut fix_report_entries: Option<Vec<serde_json::Value>> = None;
+
+        if cli.fix {
+            if let Some(report_path) = cli.fix_report.as_deref() {
+                if let Err(error) = validate_fix_report_path(report_path, &cli.files) {
+                    eprintln!("{}", error);
+                    return 1;
+                }
+            }
+        }
+
         for path in &cli.files {
             if !path.exists() || path.is_dir() {
                 continue;
@@ -521,27 +647,69 @@ output:
                 } else if cli.fix {
                     let fixed = AutoFixer::apply_all_fixes(&content, &fixes);
                     if fixed != content {
-                        let backup = format!("{}.bak", path_str);
-                        std::fs::copy(path, &backup).ok();
-                        std::fs::write(path, &fixed).ok();
-                        eprintln!("Fixed: {} (backup: {})", path_str, backup);
+                        let updated_fix_report = if let Some(ref report_path) = cli.fix_report {
+                            let existing = match &fix_report_entries {
+                                Some(entries) => entries.clone(),
+                                None => match load_fix_report(report_path) {
+                                    Ok(entries) => entries,
+                                    Err(error) => {
+                                        eprintln!("{}", error);
+                                        return 1;
+                                    }
+                                },
+                            };
 
-                        if let Some(ref report_path) = cli.fix_report {
-                            let report = serde_json::json!({
+                            let mut updated = existing;
+                            updated.push(serde_json::json!({
                                 "file": path_str,
                                 "fixes_applied": fixes.len(),
-                                "backup": backup,
-                            });
-                            let existing =
-                                std::fs::read_to_string(report_path).unwrap_or("[]".to_string());
-                            let mut arr: Vec<serde_json::Value> =
-                                serde_json::from_str(&existing).unwrap_or_default();
-                            arr.push(report);
-                            std::fs::write(
-                                report_path,
-                                serde_json::to_string_pretty(&arr).unwrap_or_default(),
-                            )
-                            .ok();
+                                "backup": format!("{}.bak", path_str),
+                            }));
+
+                            let serialized = match serde_json::to_vec_pretty(&updated) {
+                                Ok(bytes) => bytes,
+                                Err(error) => {
+                                    eprintln!(
+                                        "Cannot serialize fix report {}: {}",
+                                        report_path.display(),
+                                        error
+                                    );
+                                    return 1;
+                                }
+                            };
+
+                            if serialized.len() as u64 > MAX_FIX_REPORT_SIZE {
+                                eprintln!(
+                                    "Updated fix report {} would exceed the maximum allowed size of 100 MiB",
+                                    report_path.display()
+                                );
+                                return 1;
+                            }
+
+                            Some(updated)
+                        } else {
+                            None
+                        };
+
+                        let backup = format!("{}.bak", path_str);
+                        if let Err(error) = std::fs::copy(path, &backup) {
+                            eprintln!("Cannot create backup {}: {}", backup, error);
+                            return 1;
+                        }
+                        if let Err(error) = std::fs::write(path, &fixed) {
+                            eprintln!("Cannot write fixed SQL file {}: {}", path_str, error);
+                            return 1;
+                        }
+                        eprintln!("Fixed: {} (backup: {})", path_str, backup);
+
+                        if let (Some(report_path), Some(entries)) =
+                            (cli.fix_report.as_ref(), updated_fix_report)
+                        {
+                            if let Err(error) = save_fix_report(report_path, &entries) {
+                                eprintln!("{}", error);
+                                return 1;
+                            }
+                            fix_report_entries = Some(entries);
                         }
                     }
                 }
@@ -2050,14 +2218,195 @@ mod cli_deep_tests {
     fn run_with_cli_fix_apply_mode() {
         let dir = tempdir().unwrap();
         let sql = dir.path().join("q.sql");
-        std::fs::write(&sql, "SELECT * FROM t WHERE x = NULL").unwrap();
+        std::fs::write(&sql, "SELECT * FROM users WHERE email = NULL").unwrap();
         let report = dir.path().join("fixes.json");
 
         let mut cli = base_cli();
-        cli.files = vec![sql];
+        cli.files = vec![sql.clone()];
         cli.fix = true;
-        cli.fix_report = Some(report);
+        cli.fix_report = Some(report.clone());
         assert_eq!(run_with_cli(cli, None), 0);
+
+        let fixed_sql = std::fs::read_to_string(&sql).unwrap();
+        assert!(fixed_sql.contains("IS NULL"));
+        assert!(!fixed_sql.contains("= NULL"));
+
+        let backup = dir.path().join("q.sql.bak");
+        assert_eq!(
+            std::fs::read_to_string(backup).unwrap(),
+            "SELECT * FROM users WHERE email = NULL"
+        );
+
+        let entries: Vec<serde_json::Value> =
+            serde_json::from_slice(&std::fs::read(report).unwrap()).unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0]["file"], sql.to_string_lossy().as_ref());
+        assert!(entries[0]["fixes_applied"].as_u64().unwrap() > 0);
+        assert_eq!(entries[0]["backup"], format!("{}.bak", sql.display()));
+    }
+
+    #[test]
+    fn run_with_cli_fix_rejects_report_path_matching_sql_input() {
+        let dir = tempdir().unwrap();
+        let sql = dir.path().join("q.sql");
+        let original = "SELECT * FROM users WHERE email = NULL";
+        std::fs::write(&sql, original).unwrap();
+
+        let mut cli = base_cli();
+        cli.files = vec![sql.clone()];
+        cli.fix = true;
+        cli.fix_report = Some(sql.clone());
+
+        assert_eq!(run_with_cli(cli, None), 1);
+        assert_eq!(std::fs::read_to_string(&sql).unwrap(), original);
+        assert!(!dir.path().join("q.sql.bak").exists());
+    }
+
+    #[test]
+    fn run_with_cli_fix_rejects_report_path_matching_backup() {
+        let dir = tempdir().unwrap();
+        let sql = dir.path().join("q.sql");
+        let original = "SELECT * FROM users WHERE email = NULL";
+        std::fs::write(&sql, original).unwrap();
+
+        let backup = PathBuf::from(format!("{}.bak", sql.display()));
+        let mut cli = base_cli();
+        cli.files = vec![sql.clone()];
+        cli.fix = true;
+        cli.fix_report = Some(backup.clone());
+
+        assert_eq!(run_with_cli(cli, None), 1);
+        assert_eq!(std::fs::read_to_string(&sql).unwrap(), original);
+        assert!(!backup.exists());
+    }
+
+    #[test]
+    fn run_with_cli_fix_rejects_report_path_aliasing_sql_input() {
+        let dir = tempdir().unwrap();
+        let sql = dir.path().join("q.sql");
+        let original = "SELECT * FROM users WHERE email = NULL";
+        std::fs::write(&sql, original).unwrap();
+        std::fs::create_dir(dir.path().join("alias")).unwrap();
+
+        let alias = dir.path().join("alias").join("..").join("q.sql");
+        let mut cli = base_cli();
+        cli.files = vec![sql.clone()];
+        cli.fix = true;
+        cli.fix_report = Some(alias);
+
+        assert_eq!(run_with_cli(cli, None), 1);
+        assert_eq!(std::fs::read_to_string(&sql).unwrap(), original);
+        assert!(!dir.path().join("q.sql.bak").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn run_with_cli_fix_rejects_report_symlink_to_sql_input() {
+        use std::os::unix::fs::symlink;
+
+        let dir = tempdir().unwrap();
+        let sql = dir.path().join("q.sql");
+        let original = "SELECT * FROM users WHERE email = NULL";
+        std::fs::write(&sql, original).unwrap();
+
+        let report_alias = dir.path().join("report.json");
+        symlink(&sql, &report_alias).unwrap();
+
+        let mut cli = base_cli();
+        cli.files = vec![sql.clone()];
+        cli.fix = true;
+        cli.fix_report = Some(report_alias);
+
+        assert_eq!(run_with_cli(cli, None), 1);
+        assert_eq!(std::fs::read_to_string(&sql).unwrap(), original);
+        assert!(!dir.path().join("q.sql.bak").exists());
+    }
+
+    #[test]
+    fn run_with_cli_fix_stops_when_backup_creation_fails() {
+        let dir = tempdir().unwrap();
+        let sql = dir.path().join("q.sql");
+        let original = "SELECT * FROM users WHERE email = NULL";
+        std::fs::write(&sql, original).unwrap();
+
+        std::fs::create_dir(dir.path().join("q.sql.bak")).unwrap();
+
+        let mut cli = base_cli();
+        cli.files = vec![sql.clone()];
+        cli.fix = true;
+
+        assert_eq!(run_with_cli(cli, None), 1);
+        assert_eq!(std::fs::read_to_string(&sql).unwrap(), original);
+        assert!(dir.path().join("q.sql.bak").is_dir());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn run_with_cli_fix_stops_when_sql_write_fails() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempdir().unwrap();
+        let sql = dir.path().join("q.sql");
+        let original = "SELECT * FROM users WHERE email = NULL";
+        std::fs::write(&sql, original).unwrap();
+        std::fs::set_permissions(&sql, std::fs::Permissions::from_mode(0o444)).unwrap();
+
+        let mut cli = base_cli();
+        cli.files = vec![sql.clone()];
+        cli.fix = true;
+
+        assert_eq!(run_with_cli(cli, None), 1);
+        assert_eq!(std::fs::read_to_string(&sql).unwrap(), original);
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("q.sql.bak")).unwrap(),
+            original
+        );
+    }
+
+    #[test]
+    fn run_with_cli_fix_rejects_malformed_report_without_modifying_sql() {
+        let dir = tempdir().unwrap();
+        let sql = dir.path().join("q.sql");
+        let original = "SELECT * FROM users WHERE email = NULL";
+        std::fs::write(&sql, original).unwrap();
+
+        let report = dir.path().join("fixes.json");
+        std::fs::write(&report, "{ invalid json").unwrap();
+
+        let mut cli = base_cli();
+        cli.files = vec![sql.clone()];
+        cli.fix = true;
+        cli.fix_report = Some(report.clone());
+
+        assert_eq!(run_with_cli(cli, None), 1);
+        assert_eq!(std::fs::read_to_string(&sql).unwrap(), original);
+        assert_eq!(std::fs::read_to_string(&report).unwrap(), "{ invalid json");
+        assert!(!dir.path().join("q.sql.bak").exists());
+    }
+
+    #[test]
+    fn run_with_cli_fix_rejects_oversized_report_without_modifying_sql() {
+        let dir = tempdir().unwrap();
+        let sql = dir.path().join("q.sql");
+        let original = "SELECT * FROM users WHERE email = NULL";
+        std::fs::write(&sql, original).unwrap();
+
+        let report = dir.path().join("fixes.json");
+        let file = std::fs::File::create(&report).unwrap();
+        file.set_len(MAX_FIX_REPORT_SIZE + 1).unwrap();
+
+        let mut cli = base_cli();
+        cli.files = vec![sql.clone()];
+        cli.fix = true;
+        cli.fix_report = Some(report.clone());
+
+        assert_eq!(run_with_cli(cli, None), 1);
+        assert_eq!(std::fs::read_to_string(&sql).unwrap(), original);
+        assert_eq!(
+            std::fs::metadata(&report).unwrap().len(),
+            MAX_FIX_REPORT_SIZE + 1
+        );
+        assert!(!dir.path().join("q.sql.bak").exists());
     }
 
     #[test]

@@ -8,7 +8,7 @@ Catch SQL injection, performance regressions, missing indexes, unbounded queries
 
 <p align="center">
   <a href="https://github.com/slowql/slowql/blob/main/LICENSE">
-    <img src="https://img.shields.io/badge/License-AGPL--3.0-blue.svg" />
+    <img src="https://img.shields.io/badge/License-AGPL--3.0--or--later-blue.svg" />
   </a>
   <a href="https://github.com/slowql/slowql/releases">
     <img src="https://img.shields.io/github/v/release/slowql/slowql?logo=github&label=Release&color=4c1" />
@@ -39,6 +39,12 @@ SlowQL scans SQL files and application source code for security vulnerabilities,
 - **Offline.** No database connection, no network, no telemetry.
 
 ## Installation
+
+### From crates.io (requires Rust toolchain)
+
+```bash
+cargo install slowql --version 2.0.0
+```
 
 ### From source (requires Rust toolchain)
 
@@ -399,9 +405,9 @@ cd slowql
 cargo build
 cargo test
 ```
-625 tests covering rules, extractors, context classification, CLI, and integration scenarios.
+1,167 tests covering rules, extractors, context classification, CLI, and integration scenarios.
 
 ## License
-AGPL-3.0. See [LICENSE](LICENSE).
+AGPL-3.0-or-later. See [LICENSE](LICENSE).
 
 Copyright (C) 2025-2026 [El Mehdi Makroumi](https://github.com/makroumi).

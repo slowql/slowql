@@ -1,0 +1,241 @@
+name: Publish packages
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  validate:
+    name: Validate release version
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Validate tag and package versions
+        run: |
+          python - <<'PY'
+          import os
+          import tomllib
+          from pathlib import Path
+
+          tag = os.environ["GITHUB_REF_NAME"]
+          if not tag.startswith("v"):
+              raise SystemExit(f"Invalid release tag: {tag}")
+
+          version = tag[1:]
+          cargo = tomllib.loads(Path("Cargo.toml").read_text())
+          python = tomllib.loads(Path("bindings/python/pyproject.toml").read_text())
+
+          versions = {
+              "tag": version,
+              "Cargo.toml": cargo["package"]["version"],
+              "pyproject.toml": python["project"]["version"],
+              "Python Cargo.toml": tomllib.loads(
+                  Path("bindings/python/Cargo.toml").read_text()
+              )["package"]["version"],
+          }
+
+          for source, actual in versions.items():
+              if actual != version:
+                  raise SystemExit(
+                      f"{source} version {actual!r} does not match tag {version!r}"
+                  )
+
+          print(f"Validated release version {version}")
+          PY
+        env:
+          GITHUB_REF_NAME: ${{ github.ref_name }}
+
+  build-wheels:
+    if: github.ref != 'refs/tags/v2.0.0'
+    name: Build ${{ matrix.os }} / Python ${{ matrix.python-version }}
+    needs: validate
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os:
+          - ubuntu-24.04
+          - ubuntu-24.04-arm
+          - macos-15-intel
+          - macos-15
+          - windows-2025
+        python-version: ["3.12", "3.13", "3.14"]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
+        with:
+          working-directory: bindings/python
+          maturin-version: v1.17.0
+          manylinux: "2_28"
+          args: --release --interpreter python --out dist
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: wheels-${{ matrix.os }}-py${{ matrix.python-version }}
+          path: bindings/python/dist/*.whl
+          if-no-files-found: error
+          retention-days: 7
+
+  build-sdist:
+    if: github.ref != 'refs/tags/v2.0.0'
+    name: Build Python source distribution
+    needs: validate
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
+      - uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
+        with:
+          command: sdist
+          working-directory: bindings/python
+          maturin-version: v1.17.0
+          args: --out dist
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: python-sdist
+          path: bindings/python/dist/*.tar.gz
+          if-no-files-found: error
+          retention-days: 7
+
+  publish-pypi:
+    if: github.ref != 'refs/tags/v2.0.0'
+    name: Publish Python package to PyPI
+    needs: [build-wheels, build-sdist]
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+    environment:
+      name: pypi
+      url: https://pypi.org/project/slowql/
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          path: dist/
+          pattern: wheels-*
+          merge-multiple: true
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: python-sdist
+          path: dist/
+      - name: Verify distribution files
+        run: |
+          python -m pip install --disable-pip-version-check twine
+          python -m twine check dist/*
+          python - <<'PY'
+          from pathlib import Path
+          from packaging.utils import parse_wheel_filename
+
+          wheels = sorted(Path("dist").glob("*.whl"))
+          sdists = sorted(Path("dist").glob("*.tar.gz"))
+
+          if len(wheels) != 15:
+              raise SystemExit(f"Expected 15 wheels, found {len(wheels)}")
+          if len(sdists) != 1:
+              raise SystemExit(f"Expected 1 sdist, found {len(sdists)}")
+
+          expected = {
+              (py, platform)
+              for py in ("cp312", "cp313", "cp314")
+              for platform in (
+                  "linux_x86_64",
+                  "linux_aarch64",
+                  "macos_x86_64",
+                  "macos_arm64",
+                  "windows_amd64",
+              )
+          }
+          actual = set()
+
+          for wheel in wheels:
+              _, _, _, tags = parse_wheel_filename(wheel.name)
+              for tag in tags:
+                  platform = tag.platform
+                  if platform.startswith("manylinux") and platform.endswith("_x86_64"):
+                      actual.add((tag.interpreter, "linux_x86_64"))
+                  elif platform.startswith("manylinux") and platform.endswith("_aarch64"):
+                      actual.add((tag.interpreter, "linux_aarch64"))
+                  elif platform.startswith("macosx") and platform.endswith("_x86_64"):
+                      actual.add((tag.interpreter, "macos_x86_64"))
+                  elif platform.startswith("macosx") and platform.endswith("_arm64"):
+                      actual.add((tag.interpreter, "macos_arm64"))
+                  elif platform == "win_amd64":
+                      actual.add((tag.interpreter, "windows_amd64"))
+
+          if actual != expected:
+              raise SystemExit(
+                  f"Wheel matrix mismatch. Missing: {sorted(expected - actual)}; "
+                  f"unexpected: {sorted(actual - expected)}"
+              )
+
+          print(f"Validated {len(wheels)} wheels across all 15 matrix combinations")
+          print(f"Validated source distribution: {sdists[0].name}")
+          PY
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+
+  publish-crates:
+    if: github.ref != 'refs/tags/v2.0.0'
+    name: Publish Rust crate to crates.io
+    needs: validate
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Check whether this version is already published
+        id: registry
+        run: |
+          python - <<'PY'
+          import json
+          import os
+          import urllib.error
+          import urllib.request
+
+          tag = os.environ["RELEASE_VERSION"]
+          if not tag.startswith("v"):
+              raise SystemExit(f"Invalid release tag: {tag}")
+          version = tag[1:]
+          url = f"https://crates.io/api/v1/crates/slowql/{version}"
+          request = urllib.request.Request(
+              url, headers={"User-Agent": "slowql-release-publisher"}
+          )
+
+          try:
+              with urllib.request.urlopen(request, timeout=20) as response:
+                  data = json.load(response)
+                  if data["version"]["num"] != version:
+                      raise SystemExit("Registry returned an unexpected version")
+                  published = "true"
+          except urllib.error.HTTPError as error:
+              if error.code != 404:
+                  raise
+              published = "false"
+
+          with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+              output.write(f"published={published}\n")
+
+          print(f"slowql {version} already published: {published}")
+          PY
+        env:
+          RELEASE_VERSION: ${{ github.ref_name }}
+
+      - uses: actions-rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
+        if: steps.registry.outputs.published == 'false'
+        id: auth
+
+      - name: Publish crate
+        if: steps.registry.outputs.published == 'false'
+        run: cargo publish --locked
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}

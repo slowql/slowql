@@ -1,6 +1,6 @@
-use slowql_lib::models::{Location, Query};
-use slowql_lib::rules::performance;
-use slowql_lib::rules::Rule;
+use slowql::models::{Location, Query};
+use slowql::rules::performance;
+use slowql::rules::Rule;
 
 fn q(sql: &str, dialect: &str, qt: &str) -> Query {
     Query {

@@ -1,5 +1,5 @@
-use slowql_lib::models::{Location, Query};
-use slowql_lib::rules::{migration, schema};
+use slowql::models::{Location, Query};
+use slowql::rules::{migration, schema};
 
 fn q(sql: &str, qt: &str) -> Query {
     Query {

@@ -16,7 +16,7 @@ fn with_cwd<T>(dir: &std::path::Path, f: impl FnOnce() -> T) -> T {
 // uncovered lines. Each test crafts specific SQL to trigger deep
 // conditional branches in rule check() implementations.
 
-use slowql_lib::models::{Location, Query};
+use slowql::models::{Location, Query};
 
 fn q(sql: &str, dialect: &str, qt: &str) -> Query {
     Query {
@@ -36,7 +36,7 @@ fn q(sql: &str, dialect: &str, qt: &str) -> Query {
 
 #[test]
 fn cost_over_indexed_table() {
-    let rules = slowql_lib::rules::cost::all_rules();
+    let rules = slowql::rules::cost::all_rules();
     let sql = "CREATE INDEX idx1 ON users (name); CREATE INDEX idx2 ON users (email); CREATE INDEX idx3 ON users (phone)";
     let query = q(sql, "postgresql", "CREATE");
     let issues: Vec<_> = rules.iter().flat_map(|r| r.check(&query)).collect();
@@ -45,7 +45,7 @@ fn cost_over_indexed_table() {
 
 #[test]
 fn cost_multi_region_query() {
-    let rules = slowql_lib::rules::cost::all_rules();
+    let rules = slowql::rules::cost::all_rules();
     let sql = "SELECT * FROM users@us-east.prod.rds.amazonaws.com WHERE region = 'eu-west'";
     let query = q(sql, "postgresql", "SELECT");
     let issues: Vec<_> = rules.iter().flat_map(|r| r.check(&query)).collect();
@@ -56,7 +56,7 @@ fn cost_multi_region_query() {
 
 #[test]
 fn cost_snowflake_order_variant() {
-    let rules = slowql_lib::rules::cost::all_rules();
+    let rules = slowql::rules::cost::all_rules();
     let sql = "SELECT * FROM events ORDER BY data:timestamp";
     let query = q(sql, "snowflake", "SELECT");
     let issues: Vec<_> = rules.iter().flat_map(|r| r.check(&query)).collect();
@@ -65,8 +65,8 @@ fn cost_snowflake_order_variant() {
 
 #[test]
 fn cost_partition_pruning_with_partition_col_in_raw() {
-    use slowql_lib::config::TableMetadata;
-    use slowql_lib::rules::base::RuleContext;
+    use slowql::config::TableMetadata;
+    use slowql::rules::base::RuleContext;
     let mut partitioned = std::collections::HashMap::new();
     partitioned.insert("events".to_string(), vec!["event_date".to_string()]);
     let tm = TableMetadata {
@@ -78,7 +78,7 @@ fn cost_partition_pruning_with_partition_col_in_raw() {
         table_metadata: &tm,
         source_context: "application",
     };
-    let rules = slowql_lib::rules::cost::all_rules();
+    let rules = slowql::rules::cost::all_rules();
     // Query WITHOUT partition column in WHERE
     let mut query = q(
         "SELECT * FROM events WHERE status = 'active'",
@@ -107,7 +107,7 @@ fn cost_partition_pruning_with_partition_col_in_raw() {
 
 #[test]
 fn compliance_gdpr_export_users_without_audit() {
-    let rules = slowql_lib::rules::compliance::all_rules();
+    let rules = slowql::rules::compliance::all_rules();
     let sql = "SELECT * FROM export_data JOIN users ON export_data.user_id = users.id";
     let query = q(sql, "postgresql", "SELECT");
     let issues: Vec<_> = rules.iter().flat_map(|r| r.check(&query)).collect();
@@ -118,7 +118,7 @@ fn compliance_gdpr_export_users_without_audit() {
 
 #[test]
 fn compliance_unencrypted_phi() {
-    let rules = slowql_lib::rules::compliance::all_rules();
+    let rules = slowql::rules::compliance::all_rules();
     let sql = "SELECT * FROM patients WHERE encrypt=false AND sslmode=disable";
     let query = q(sql, "postgresql", "SELECT");
     let issues: Vec<_> = rules.iter().flat_map(|r| r.check(&query)).collect();
@@ -129,7 +129,7 @@ fn compliance_unencrypted_phi() {
 
 #[test]
 fn compliance_sox_segregation_of_duties() {
-    let rules = slowql_lib::rules::compliance::all_rules();
+    let rules = slowql::rules::compliance::all_rules();
     let sql =
         "UPDATE orders SET approved_by = 'admin', status = 'approved' WHERE created_by = 'admin'";
     let query = q(sql, "postgresql", "UPDATE");
@@ -146,7 +146,7 @@ fn compliance_sox_segregation_of_duties() {
 #[test]
 fn extractor_python_fstring() {
     let code = r#"query = f"DELETE FROM users WHERE id = {user_id}""#;
-    let queries = slowql_lib::extractor::extract_from_source(code, "app.py");
+    let queries = slowql::extractor::extract_from_source(code, "app.py");
     // f-strings should be detected as dynamic
     for q in &queries {
         if q.raw.contains("DELETE") {
@@ -160,7 +160,7 @@ fn extractor_prose_rejection_from_position() {
     // "SELECT id, name FROM users" has FROM at word index 3 (>= 2)
     // The prose heuristic should reject this as prose-like
     let code = r#"msg = "SELECT id, name FROM users WHERE id = 1""#;
-    let queries = slowql_lib::extractor::extract_from_source(code, "app.py");
+    let queries = slowql::extractor::extract_from_source(code, "app.py");
     // May or may not extract depending on heuristic
     let _ = queries;
 }
@@ -168,7 +168,7 @@ fn extractor_prose_rejection_from_position() {
 #[test]
 fn extractor_go_format_specifiers() {
     let code = r#"rows := db.query("DELETE FROM users WHERE id = %s AND name = %d")"#;
-    let queries = slowql_lib::extractor::extract_from_source(code, "main.go");
+    let queries = slowql::extractor::extract_from_source(code, "main.go");
     for q in &queries {
         if q.raw.contains("DELETE") {
             assert!(q.is_dynamic);
@@ -183,14 +183,14 @@ fn extractor_go_format_specifiers() {
 #[test]
 fn mybatis_self_closing_tag() {
     let xml = r#"<mapper><select id="test" resultType="int"/></mapper>"#;
-    let queries = slowql_lib::mybatis::parse_mybatis_xml(xml, "test.xml");
+    let queries = slowql::mybatis::parse_mybatis_xml(xml, "test.xml");
     assert!(queries.is_empty());
 }
 
 #[test]
 fn mybatis_single_quote_attr() {
     let xml = r#"<mapper><select id='test'>SELECT 1 FROM t</select></mapper>"#;
-    let queries = slowql_lib::mybatis::parse_mybatis_xml(xml, "test.xml");
+    let queries = slowql::mybatis::parse_mybatis_xml(xml, "test.xml");
     assert!(!queries.is_empty());
 }
 
@@ -202,7 +202,7 @@ fn mybatis_foreach_tag() {
             #{id}
         </foreach>
     </select></mapper>"#;
-    let queries = slowql_lib::mybatis::parse_mybatis_xml(xml, "test.xml");
+    let queries = slowql::mybatis::parse_mybatis_xml(xml, "test.xml");
     assert!(!queries.is_empty());
     assert!(queries.iter().any(|q| q.is_dynamic));
 }
@@ -216,7 +216,7 @@ fn mybatis_choose_when() {
             <otherwise>WHERE active = true</otherwise>
         </choose>
     </select></mapper>"#;
-    let queries = slowql_lib::mybatis::parse_mybatis_xml(xml, "test.xml");
+    let queries = slowql::mybatis::parse_mybatis_xml(xml, "test.xml");
     assert!(!queries.is_empty());
     assert!(queries.iter().any(|q| q.is_dynamic));
 }
@@ -231,7 +231,7 @@ fn mybatis_trim_tag() {
         </trim>
         WHERE id = #{id}
     </update></mapper>"#;
-    let queries = slowql_lib::mybatis::parse_mybatis_xml(xml, "test.xml");
+    let queries = slowql::mybatis::parse_mybatis_xml(xml, "test.xml");
     assert!(!queries.is_empty());
     assert!(queries.iter().any(|q| q.is_dynamic));
 }
@@ -242,7 +242,7 @@ fn mybatis_bind_tag() {
         <bind name="pattern" value="'%' + name + '%'" />
         SELECT * FROM users WHERE name LIKE #{pattern}
     </select></mapper>"#;
-    let queries = slowql_lib::mybatis::parse_mybatis_xml(xml, "test.xml");
+    let queries = slowql::mybatis::parse_mybatis_xml(xml, "test.xml");
     assert!(!queries.is_empty());
     assert!(queries.iter().any(|q| q.is_dynamic));
 }
@@ -251,7 +251,7 @@ fn mybatis_bind_tag() {
 fn mybatis_sql_fragment_with_statement() {
     let xml =
         r#"<mapper><sql id="fullSelect">SELECT * FROM users WHERE active = true</sql></mapper>"#;
-    let queries = slowql_lib::mybatis::parse_mybatis_xml(xml, "test.xml");
+    let queries = slowql::mybatis::parse_mybatis_xml(xml, "test.xml");
     assert!(!queries.is_empty());
 }
 
@@ -261,7 +261,7 @@ fn mybatis_sql_fragment_with_statement() {
 
 #[test]
 fn parser_block_comment_in_split() {
-    let queries = slowql_lib::parser::parse(
+    let queries = slowql::parser::parse(
         "/* comment */ SELECT 1; /* another */ SELECT 2",
         "postgresql",
         None,
@@ -271,19 +271,19 @@ fn parser_block_comment_in_split() {
 
 #[test]
 fn parser_double_quote_in_split() {
-    let queries = slowql_lib::parser::parse(r#"SELECT "col;name" FROM t"#, "postgresql", None);
+    let queries = slowql::parser::parse(r#"SELECT "col;name" FROM t"#, "postgresql", None);
     assert_eq!(queries.len(), 1);
 }
 
 #[test]
 fn parser_empty_input() {
-    let queries = slowql_lib::parser::parse("", "postgresql", None);
+    let queries = slowql::parser::parse("", "postgresql", None);
     assert!(queries.is_empty());
 }
 
 #[test]
 fn parser_whitespace_only() {
-    let queries = slowql_lib::parser::parse("   \n\n   ", "postgresql", None);
+    let queries = slowql::parser::parse("   \n\n   ", "postgresql", None);
     assert!(queries.is_empty());
 }
 
@@ -293,7 +293,7 @@ fn parser_whitespace_only() {
 
 #[test]
 fn query_analysis_update_with_where() {
-    let facts = slowql_lib::query_analysis::QueryFacts::from_sql(
+    let facts = slowql::query_analysis::QueryFacts::from_sql(
         "UPDATE users SET name = 'x' WHERE id = 1",
         "postgresql",
     );
@@ -304,7 +304,7 @@ fn query_analysis_update_with_where() {
 
 #[test]
 fn query_analysis_subquery_in_where() {
-    let facts = slowql_lib::query_analysis::QueryFacts::from_sql(
+    let facts = slowql::query_analysis::QueryFacts::from_sql(
         "SELECT * FROM users WHERE id IN (SELECT user_id FROM orders)",
         "postgresql",
     );
@@ -313,7 +313,7 @@ fn query_analysis_subquery_in_where() {
 
 #[test]
 fn query_analysis_compound_identifier_in_where() {
-    let facts = slowql_lib::query_analysis::QueryFacts::from_sql(
+    let facts = slowql::query_analysis::QueryFacts::from_sql(
         "SELECT * FROM users u WHERE u.id = 1",
         "postgresql",
     );
@@ -322,7 +322,7 @@ fn query_analysis_compound_identifier_in_where() {
 
 #[test]
 fn query_analysis_group_by_all() {
-    let facts = slowql_lib::query_analysis::QueryFacts::from_sql(
+    let facts = slowql::query_analysis::QueryFacts::from_sql(
         "SELECT status, COUNT(*) FROM users GROUP BY status HAVING COUNT(*) > 1",
         "postgresql",
     );
@@ -332,7 +332,7 @@ fn query_analysis_group_by_all() {
 
 #[test]
 fn query_analysis_invalid_sql() {
-    let facts = slowql_lib::query_analysis::QueryFacts::from_sql("NOT VALID SQL", "postgresql");
+    let facts = slowql::query_analysis::QueryFacts::from_sql("NOT VALID SQL", "postgresql");
     assert!(facts.statement_type.is_empty());
 }
 
@@ -354,7 +354,7 @@ fn compare_short_skeleton_ignored() {
         location: Location::new(1, 1).with_file("b.sql"),
         ..Default::default()
     };
-    let issues = slowql_lib::compare::find_similar_queries(&[q1, q2]);
+    let issues = slowql::compare::find_similar_queries(&[q1, q2]);
     assert!(
         issues.is_empty(),
         "short queries should not flag as similar"
@@ -375,7 +375,7 @@ fn compare_ddl_ignored() {
         location: Location::new(1, 1).with_file("b.sql"),
         ..Default::default()
     };
-    let issues = slowql_lib::compare::find_similar_queries(&[q1, q2]);
+    let issues = slowql::compare::find_similar_queries(&[q1, q2]);
     assert!(issues.is_empty(), "DDL should not flag as similar");
 }
 
@@ -398,7 +398,7 @@ fail_on = "critical"
 "#,
     )
     .unwrap();
-    let config = with_cwd(dir.path(), slowql_lib::config::Config::find_and_load);
+    let config = with_cwd(dir.path(), slowql::config::Config::find_and_load);
     assert_eq!(config.analysis.dialect.as_deref(), Some("mysql"));
 }
 
@@ -409,7 +409,7 @@ fail_on = "critical"
 #[test]
 fn schema_with_foreign_key_reference() {
     let ddl = "CREATE TABLE orders (id INT PRIMARY KEY, user_id INT REFERENCES users(id));";
-    let schema = slowql_lib::schema::parse_ddl(ddl, "postgresql");
+    let schema = slowql::schema::parse_ddl(ddl, "postgresql");
     let table = schema.get_table("orders").unwrap();
     let fk = table.columns.iter().find(|c| c.name == "user_id").unwrap();
     assert!(fk.foreign_key.is_some());
@@ -421,7 +421,7 @@ fn schema_with_foreign_key_reference() {
 
 #[test]
 fn scoring_classify_all_ranges() {
-    let scorer = slowql_lib::scoring::ComplexityScorer::new();
+    let scorer = slowql::scoring::ComplexityScorer::new();
     assert_eq!(scorer.classify(0), "optimal");
     assert_eq!(scorer.classify(40), "optimal");
     assert_eq!(scorer.classify(41), "complex");
@@ -436,15 +436,15 @@ fn scoring_classify_all_ranges() {
 
 #[test]
 fn baseline_save_and_load() {
-    use slowql_lib::baseline::Baseline;
-    use slowql_lib::models::result::AnalysisResult;
+    use slowql::baseline::Baseline;
+    use slowql::models::result::AnalysisResult;
 
     let mut result = AnalysisResult::new();
-    result.add_issue(slowql_lib::models::Issue::new(
+    result.add_issue(slowql::models::Issue::new(
         "TEST-001",
         "test",
-        slowql_lib::models::Severity::High,
-        slowql_lib::models::Dimension::Security,
+        slowql::models::Severity::High,
+        slowql::models::Dimension::Security,
         Location::new(1, 1),
         "x",
     ));
@@ -460,7 +460,7 @@ fn baseline_save_and_load() {
 
 #[test]
 fn baseline_load_not_found() {
-    use slowql_lib::baseline::Baseline;
+    use slowql::baseline::Baseline;
     assert!(Baseline::load(std::path::Path::new("/nonexistent")).is_err());
 }
 
@@ -470,7 +470,7 @@ fn baseline_load_not_found() {
 
 #[test]
 fn git_changed_files_since_revision() {
-    let files = slowql_lib::git::get_changed_files(Some("HEAD~100"));
+    let files = slowql::git::get_changed_files(Some("HEAD~100"));
     let _ = files;
 }
 
@@ -480,11 +480,11 @@ fn git_changed_files_since_revision() {
 
 #[test]
 fn registry_add_rules_and_filter() {
-    use slowql_lib::rules::RuleRegistry;
+    use slowql::rules::RuleRegistry;
     let mut registry = RuleRegistry::new();
     let initial = registry.all().len();
     // Add custom rules
-    let custom = slowql_lib::rules::quality::all_rules();
+    let custom = slowql::rules::quality::all_rules();
     let custom_count = custom.len();
     registry.add_rules(custom);
     assert_eq!(registry.all().len(), initial + custom_count);
@@ -500,7 +500,7 @@ fn registry_add_rules_and_filter() {
 #[test]
 fn suppression_enable_without_disable() {
     let sql = "SELECT 1;\n-- slowql-enable\nSELECT 2;";
-    let map = slowql_lib::suppressions::parse_suppressions(sql);
+    let map = slowql::suppressions::parse_suppressions(sql);
     assert!(!map.is_suppressed(1, "PERF-SCAN-001"));
     assert!(!map.is_suppressed(3, "PERF-SCAN-001"));
 }
@@ -511,8 +511,8 @@ fn suppression_enable_without_disable() {
 
 #[test]
 fn autofixer_span_fix_mismatch() {
-    use slowql_lib::autofixer::AutoFixer;
-    use slowql_lib::models::issue::{Fix, FixConfidence};
+    use slowql::autofixer::AutoFixer;
+    use slowql::models::issue::{Fix, FixConfidence};
     let fix = Fix {
         description: "fix".to_string(),
         original: "WRONG".to_string(),
@@ -540,7 +540,7 @@ fn yaml_rules_missing_rules_key() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("bad.yaml");
     std::fs::write(&path, "something: else\n").unwrap();
-    let result = slowql_lib::yaml_rules::load_yaml_rules(&path);
+    let result = slowql::yaml_rules::load_yaml_rules(&path);
     assert!(result.is_err());
 }
 
@@ -558,7 +558,7 @@ rules:
 "#,
     )
     .unwrap();
-    let result = slowql_lib::yaml_rules::load_yaml_rules(&path);
+    let result = slowql::yaml_rules::load_yaml_rules(&path);
     assert!(result.is_err());
 }
 
@@ -575,7 +575,7 @@ rules:
 "#,
     )
     .unwrap();
-    let result = slowql_lib::yaml_rules::load_yaml_rules(&path);
+    let result = slowql::yaml_rules::load_yaml_rules(&path);
     assert!(result.is_err());
 }
 
@@ -615,7 +615,7 @@ rules:
 "#,
     )
     .unwrap();
-    let rules = slowql_lib::yaml_rules::load_yaml_rules(&path).unwrap();
+    let rules = slowql::yaml_rules::load_yaml_rules(&path).unwrap();
     assert_eq!(rules.len(), 5);
 }
 
@@ -627,7 +627,7 @@ rules:
 fn extractor_single_word_no_space() {
     // Line 127: trimmed has no space, paren, or semicolon
     let code = r#"label = "DELETE_ITEMS""#;
-    let queries = slowql_lib::extractor::extract_from_source(code, "app.py");
+    let queries = slowql::extractor::extract_from_source(code, "app.py");
     assert!(queries.is_empty());
 }
 
@@ -635,7 +635,7 @@ fn extractor_single_word_no_space() {
 fn extractor_period_ending_no_sql_keywords() {
     // Line 254-263: ends with period, no SQL keywords
     let code = r#"msg = "Select the best option for deployment.""#;
-    let queries = slowql_lib::extractor::extract_from_source(code, "app.py");
+    let queries = slowql::extractor::extract_from_source(code, "app.py");
     assert!(queries.is_empty());
 }
 
@@ -643,7 +643,7 @@ fn extractor_period_ending_no_sql_keywords() {
 fn extractor_period_ending_with_sql_keywords() {
     // Period ending but HAS SQL keywords should still be processed
     let code = "msg = \"DELETE FROM users WHERE id = 1.\"";
-    let queries = slowql_lib::extractor::extract_from_source(code, "app.py");
+    let queries = slowql::extractor::extract_from_source(code, "app.py");
     let _ = queries;
 }
 
@@ -651,7 +651,7 @@ fn extractor_period_ending_with_sql_keywords() {
 fn extractor_natural_language_articles() {
     // Line 317: natural language with "the", "a", etc.
     let code = r#"msg = "UPDATE the records that have been modified""#;
-    let queries = slowql_lib::extractor::extract_from_source(code, "app.py");
+    let queries = slowql::extractor::extract_from_source(code, "app.py");
     assert!(queries.is_empty());
 }
 
@@ -659,7 +659,7 @@ fn extractor_natural_language_articles() {
 fn extractor_no_structural_no_punct() {
     // Line 234-246: SQL verb with words before structural keyword but no punctuation
     let code = r#"msg = "SELECT something interesting here""#;
-    let queries = slowql_lib::extractor::extract_from_source(code, "app.py");
+    let queries = slowql::extractor::extract_from_source(code, "app.py");
     assert!(queries.is_empty());
 }
 
@@ -667,7 +667,7 @@ fn extractor_no_structural_no_punct() {
 fn extractor_python_fstring_overlaps_triple() {
     // Line 427: fstring that overlaps with already-extracted triple quote
     let code = "sql = \"\"\"DELETE FROM users WHERE id = 1\"\"\"\nother = f\"DELETE FROM orders WHERE id = {x}\"";
-    let queries = slowql_lib::extractor::extract_from_source(code, "app.py");
+    let queries = slowql::extractor::extract_from_source(code, "app.py");
     let _ = queries;
 }
 
@@ -678,7 +678,7 @@ fn extractor_ruby_heredoc_dynamic() {
 DELETE FROM users WHERE id = #{user_id}
 SQL
 "#;
-    let queries = slowql_lib::extractor::extract_from_source(code, "app.rb");
+    let queries = slowql::extractor::extract_from_source(code, "app.rb");
     assert!(queries.iter().any(|q| q.is_dynamic));
 }
 
@@ -686,7 +686,7 @@ SQL
 fn extractor_sink_aware_dynamic_go_percent_d() {
     // Line 578: go format with %d
     let code = "rows := db.query(\"DELETE FROM users WHERE id = %d AND status = %s\")";
-    let queries = slowql_lib::extractor::extract_from_source(code, "main.go");
+    let queries = slowql::extractor::extract_from_source(code, "main.go");
     assert!(queries.iter().any(|q| q.is_dynamic));
 }
 
@@ -694,7 +694,7 @@ fn extractor_sink_aware_dynamic_go_percent_d() {
 fn extractor_jpql_update_entity() {
     // Line 540: JPQL with UPDATE EntityName
     let code = "stmt = conn.createNativeQuery(\"UPDATE OrderEntity SET status = :s\")";
-    let queries = slowql_lib::extractor::extract_from_source(code, "App.java");
+    let queries = slowql::extractor::extract_from_source(code, "App.java");
     // Should be filtered as JPQL
     let _ = queries;
 }
@@ -702,14 +702,14 @@ fn extractor_jpql_update_entity() {
 #[test]
 fn extractor_question_mark_ending() {
     let code = r#"msg = "SELECT which option is best?""#;
-    let queries = slowql_lib::extractor::extract_from_source(code, "app.py");
+    let queries = slowql::extractor::extract_from_source(code, "app.py");
     assert!(queries.is_empty());
 }
 
 #[test]
 fn extractor_paren_dot_ending() {
     let code = r#"msg = "INSERT values into the system.)""#;
-    let queries = slowql_lib::extractor::extract_from_source(code, "app.py");
+    let queries = slowql::extractor::extract_from_source(code, "app.py");
     assert!(queries.is_empty());
 }
 
@@ -719,7 +719,7 @@ fn extractor_paren_dot_ending() {
 
 #[test]
 fn injection_ldap_pattern() {
-    let rules = slowql_lib::rules::security::injection::rules();
+    let rules = slowql::rules::security::injection::rules();
     let sql = "SELECT LDAP_SEARCH(cn=admin || user_input, ou=users, dc=company)";
     let query = q(sql, "postgresql", "SELECT");
     let issues: Vec<_> = rules.iter().flat_map(|r| r.check(&query)).collect();
@@ -728,7 +728,7 @@ fn injection_ldap_pattern() {
 
 #[test]
 fn injection_nosql_pattern() {
-    let rules = slowql_lib::rules::security::injection::rules();
+    let rules = slowql::rules::security::injection::rules();
     let sql = "SELECT OPENJSON(data + user_input) WHERE key = {$gt: 0}";
     let query = q(sql, "tsql", "SELECT");
     let issues: Vec<_> = rules.iter().flat_map(|r| r.check(&query)).collect();
@@ -737,7 +737,7 @@ fn injection_nosql_pattern() {
 
 #[test]
 fn injection_xpath_pattern() {
-    let rules = slowql_lib::rules::security::injection::rules();
+    let rules = slowql::rules::security::injection::rules();
     let sql = "SELECT XMLQUERY('/root' || user_input || '/child[1]')";
     let query = q(sql, "postgresql", "SELECT");
     let issues: Vec<_> = rules.iter().flat_map(|r| r.check(&query)).collect();
@@ -748,7 +748,7 @@ fn injection_xpath_pattern() {
 
 #[test]
 fn injection_ssti_pattern() {
-    let rules = slowql_lib::rules::security::injection::rules();
+    let rules = slowql::rules::security::injection::rules();
     let sql = "SELECT RENDER_TEMPLATE(content + user_input)";
     let query = q(sql, "postgresql", "SELECT");
     let issues: Vec<_> = rules.iter().flat_map(|r| r.check(&query)).collect();
@@ -757,7 +757,7 @@ fn injection_ssti_pattern() {
 
 #[test]
 fn injection_json_function_pattern() {
-    let rules = slowql_lib::rules::security::injection::rules();
+    let rules = slowql::rules::security::injection::rules();
     let sql = "SELECT JSON_OBJECT('key', value + user_input)";
     let query = q(sql, "postgresql", "SELECT");
     let issues: Vec<_> = rules.iter().flat_map(|r| r.check(&query)).collect();
@@ -767,7 +767,7 @@ fn injection_json_function_pattern() {
 #[test]
 fn injection_mysql_prepare_from_var() {
     // Line 93: PREPARE stmt FROM @variable should NOT fire
-    let rules = slowql_lib::rules::security::injection::rules();
+    let rules = slowql::rules::security::injection::rules();
     let sql = "PREPARE stmt FROM @sql_string";
     let query = q(sql, "mysql", "SELECT");
     let issues: Vec<_> = rules.iter().flat_map(|r| r.check(&query)).collect();
@@ -784,21 +784,21 @@ fn engine_custom_rules_bad_file() {
     let dir = tempfile::tempdir().unwrap();
     let rules_path = dir.path().join("bad_custom.yaml");
     std::fs::write(&rules_path, "not: valid: yaml: rules:").unwrap();
-    let mut config = slowql_lib::config::Config::default();
+    let mut config = slowql::config::Config::default();
     config.analysis.custom_rules = Some(rules_path.to_str().unwrap().to_string());
-    let engine = slowql_lib::engine::Engine::new(config);
+    let engine = slowql::engine::Engine::new(config);
     let _ = engine.rule_count();
 }
 
 #[test]
 fn engine_severity_override_unknown() {
     // Line 122: unknown severity override falls through to default
-    let mut config = slowql_lib::config::Config::default();
+    let mut config = slowql::config::Config::default();
     config
         .analysis
         .severity_overrides
         .insert("REL-DATA-001".to_string(), "unknown_severity".to_string());
-    let engine = slowql_lib::engine::Engine::new(config);
+    let engine = slowql::engine::Engine::new(config);
     let result = engine.analyze("DELETE FROM users", Some("postgresql"), None);
     let _ = result;
 }
@@ -806,7 +806,7 @@ fn engine_severity_override_unknown() {
 #[test]
 fn engine_analyze_app_code_with_sql() {
     // Line 326-327: app code analysis that finds SQL
-    let engine = slowql_lib::engine::Engine::with_default_config();
+    let engine = slowql::engine::Engine::with_default_config();
     let code = r#"
 connection.execute("DELETE FROM users WHERE id = 1")
 connection.execute("INSERT INTO logs (event) VALUES ('test')")
@@ -825,7 +825,7 @@ fn config_find_and_load_invalid_yaml() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("slowql.yaml");
     std::fs::write(&path, ": : : invalid yaml").unwrap();
-    let config = with_cwd(dir.path(), slowql_lib::config::Config::find_and_load);
+    let config = with_cwd(dir.path(), slowql::config::Config::find_and_load);
     // Falls back to default
     let _ = config;
 }
@@ -837,14 +837,14 @@ fn config_find_and_load_invalid_yaml() {
 #[test]
 fn mybatis_no_closing_tag() {
     let xml = r#"<mapper><select id="test">SELECT 1 FROM t"#;
-    let queries = slowql_lib::mybatis::parse_mybatis_xml(xml, "test.xml");
+    let queries = slowql::mybatis::parse_mybatis_xml(xml, "test.xml");
     let _ = queries;
 }
 
 #[test]
 fn mybatis_no_end_of_open_tag() {
     let xml = r#"<mapper><select id="test"#;
-    let queries = slowql_lib::mybatis::parse_mybatis_xml(xml, "test.xml");
+    let queries = slowql::mybatis::parse_mybatis_xml(xml, "test.xml");
     let _ = queries;
 }
 
@@ -852,28 +852,28 @@ fn mybatis_no_end_of_open_tag() {
 fn mybatis_insert_statement() {
     let xml =
         r#"<mapper><insert id="add">INSERT INTO users (name) VALUES (#{name})</insert></mapper>"#;
-    let queries = slowql_lib::mybatis::parse_mybatis_xml(xml, "test.xml");
+    let queries = slowql::mybatis::parse_mybatis_xml(xml, "test.xml");
     assert!(!queries.is_empty());
 }
 
 #[test]
 fn mybatis_delete_statement() {
     let xml = r#"<mapper><delete id="remove">DELETE FROM users WHERE id = #{id}</delete></mapper>"#;
-    let queries = slowql_lib::mybatis::parse_mybatis_xml(xml, "test.xml");
+    let queries = slowql::mybatis::parse_mybatis_xml(xml, "test.xml");
     assert!(!queries.is_empty());
 }
 
 #[test]
 fn mybatis_update_statement() {
     let xml = r#"<mapper><update id="edit">UPDATE users SET name = #{name} WHERE id = #{id}</update></mapper>"#;
-    let queries = slowql_lib::mybatis::parse_mybatis_xml(xml, "test.xml");
+    let queries = slowql::mybatis::parse_mybatis_xml(xml, "test.xml");
     assert!(!queries.is_empty());
 }
 
 #[test]
 fn mybatis_html_comment() {
     let xml = r#"<mapper><select id="test"><!-- comment -->SELECT 1 FROM t</select></mapper>"#;
-    let queries = slowql_lib::mybatis::parse_mybatis_xml(xml, "test.xml");
+    let queries = slowql::mybatis::parse_mybatis_xml(xml, "test.xml");
     assert!(!queries.is_empty());
 }
 
@@ -883,7 +883,7 @@ fn mybatis_html_comment() {
 
 #[test]
 fn parser_insert_table_extraction() {
-    let queries = slowql_lib::parser::parse(
+    let queries = slowql::parser::parse(
         "INSERT INTO users (name) VALUES ('test')",
         "postgresql",
         None,
@@ -894,7 +894,7 @@ fn parser_insert_table_extraction() {
 
 #[test]
 fn parser_update_table_extraction() {
-    let queries = slowql_lib::parser::parse(
+    let queries = slowql::parser::parse(
         "UPDATE users SET name = 'x' WHERE id = 1",
         "postgresql",
         None,
@@ -905,14 +905,14 @@ fn parser_update_table_extraction() {
 
 #[test]
 fn parser_delete_table_extraction() {
-    let queries = slowql_lib::parser::parse("DELETE FROM users WHERE id = 1", "postgresql", None);
+    let queries = slowql::parser::parse("DELETE FROM users WHERE id = 1", "postgresql", None);
     assert!(!queries.is_empty());
     assert!(queries[0].tables.contains(&"users".to_string()));
 }
 
 #[test]
 fn parser_select_with_join_tables() {
-    let queries = slowql_lib::parser::parse(
+    let queries = slowql::parser::parse(
         "SELECT u.id FROM users u JOIN orders o ON u.id = o.user_id",
         "postgresql",
         None,
@@ -923,14 +923,14 @@ fn parser_select_with_join_tables() {
 
 #[test]
 fn parser_select_columns_extraction() {
-    let queries = slowql_lib::parser::parse("SELECT id, name AS n FROM users", "postgresql", None);
+    let queries = slowql::parser::parse("SELECT id, name AS n FROM users", "postgresql", None);
     assert!(!queries.is_empty());
     assert!(queries[0].columns.contains(&"id".to_string()));
 }
 
 #[test]
 fn parser_select_wildcard_column() {
-    let queries = slowql_lib::parser::parse("SELECT * FROM users", "postgresql", None);
+    let queries = slowql::parser::parse("SELECT * FROM users", "postgresql", None);
     assert!(!queries.is_empty());
     assert!(queries[0].columns.contains(&"*".to_string()));
 }
@@ -941,7 +941,7 @@ fn parser_select_wildcard_column() {
 
 #[test]
 fn query_analysis_exists_subquery() {
-    let facts = slowql_lib::query_analysis::QueryFacts::from_sql(
+    let facts = slowql::query_analysis::QueryFacts::from_sql(
         "SELECT * FROM users WHERE EXISTS (SELECT 1 FROM orders WHERE orders.user_id = users.id)",
         "postgresql",
     );
@@ -950,7 +950,7 @@ fn query_analysis_exists_subquery() {
 
 #[test]
 fn query_analysis_derived_table() {
-    let facts = slowql_lib::query_analysis::QueryFacts::from_sql(
+    let facts = slowql::query_analysis::QueryFacts::from_sql(
         "SELECT * FROM (SELECT 1 AS x) AS sub WHERE x = 1",
         "postgresql",
     );
@@ -959,7 +959,7 @@ fn query_analysis_derived_table() {
 
 #[test]
 fn query_analysis_for_update() {
-    let facts = slowql_lib::query_analysis::QueryFacts::from_sql(
+    let facts = slowql::query_analysis::QueryFacts::from_sql(
         "SELECT * FROM users WHERE id = 1 FOR UPDATE",
         "postgresql",
     );
@@ -968,7 +968,7 @@ fn query_analysis_for_update() {
 
 #[test]
 fn query_analysis_compound_select() {
-    let facts = slowql_lib::query_analysis::QueryFacts::from_sql(
+    let facts = slowql::query_analysis::QueryFacts::from_sql(
         "SELECT u.id, u.name FROM users u",
         "postgresql",
     );
@@ -977,7 +977,7 @@ fn query_analysis_compound_select() {
 
 #[test]
 fn query_analysis_offset() {
-    let facts = slowql_lib::query_analysis::QueryFacts::from_sql(
+    let facts = slowql::query_analysis::QueryFacts::from_sql(
         "SELECT * FROM users LIMIT 10 OFFSET 20",
         "postgresql",
     );
