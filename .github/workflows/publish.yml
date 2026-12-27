@@ -4,6 +4,12 @@ on:
   push:
     tags:
       - "v*"
+  workflow_dispatch:
+    inputs:
+      source_run_id:
+        description: "Successful GitHub Actions run ID containing the Python artifacts"
+        required: true
+        type: string
 
 permissions:
   contents: read
@@ -240,3 +246,91 @@ jobs:
         run: cargo publish --locked
         env:
           CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
+
+  publish-pypi-manual:
+    if: github.event_name == 'workflow_dispatch'
+    name: Manually publish retained Python artifacts to PyPI
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      id-token: write
+    environment:
+      name: pypi
+      url: https://pypi.org/project/slowql/
+    steps:
+      - name: Download retained wheels
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          repository: ${{ github.repository }}
+          run-id: ${{ inputs.source_run_id }}
+          pattern: wheels-*
+          merge-multiple: true
+          path: dist/
+
+      - name: Download retained source distribution
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          repository: ${{ github.repository }}
+          run-id: ${{ inputs.source_run_id }}
+          name: python-sdist
+          path: dist/
+
+      - name: Verify retained distribution files
+        run: |
+          python -m pip install --disable-pip-version-check packaging twine
+          python -m twine check dist/*
+          python - <<'PYVERIFY'
+          from pathlib import Path
+          from packaging.utils import parse_wheel_filename
+
+          wheels = sorted(Path("dist").glob("*.whl"))
+          sdists = sorted(Path("dist").glob("*.tar.gz"))
+
+          if len(wheels) != 13:
+              raise SystemExit(f"Expected 13 wheels, found {len(wheels)}")
+          if len(sdists) != 1 or sdists[0].name != "slowql-2.0.1.tar.gz":
+              raise SystemExit(f"Unexpected source distributions: {sdists}")
+
+          expected = {
+              (py, platform)
+              for py in ("cp312", "cp313", "cp314")
+              for platform in (
+                  "linux_x86_64",
+                  "linux_aarch64",
+                  "macos_x86_64",
+                  "windows_amd64",
+              )
+          }
+          expected.add(("cp313", "macos_arm64"))
+          actual = set()
+
+          for wheel in wheels:
+              name, version, _, tags = parse_wheel_filename(wheel.name)
+              if str(name) != "slowql" or str(version) != "2.0.1":
+                  raise SystemExit(f"Unexpected wheel: {wheel.name}")
+              for tag in tags:
+                  p = tag.platform
+                  if p.startswith("manylinux") and p.endswith("_x86_64"):
+                      actual.add((tag.interpreter, "linux_x86_64"))
+                  elif p.startswith("manylinux") and p.endswith("_aarch64"):
+                      actual.add((tag.interpreter, "linux_aarch64"))
+                  elif p.startswith("macosx") and p.endswith("_x86_64"):
+                      actual.add((tag.interpreter, "macos_x86_64"))
+                  elif p.startswith("macosx") and p.endswith("_arm64"):
+                      actual.add((tag.interpreter, "macos_arm64"))
+                  elif p == "win_amd64":
+                      actual.add((tag.interpreter, "windows_amd64"))
+
+          if actual != expected:
+              raise SystemExit(
+                  f"Wheel matrix mismatch. Missing: {sorted(expected - actual)}; "
+                  f"unexpected: {sorted(actual - expected)}"
+              )
+
+          print(f"Validated {len(wheels)} wheels and {sdists[0].name}")
+          PYVERIFY
+
+      - name: Publish to PyPI
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
